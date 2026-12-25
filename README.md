@@ -12,6 +12,8 @@ Everything is under **Network → Cellular**:
   IP address, traffic, SIM and modem details.
 - **Network settings**: network mode, bands, network scan and operator choice, APN and
   login, radio on/off, modem restart, SIM slot and PIN.
+- **eSIM**: list, add, use, rename and delete profiles on the eSIM chip of the modem, see
+  [below](#esim).
 - **SMS**: conversations by number, sending, deleting, USSD codes.
 - **Calls**: dial, answer, hang up, DTMF tones. Can be turned off.
 - **Advanced**: service settings and an AT console (Foxconn T99W175 only).
@@ -38,7 +40,11 @@ Not confirmed on that modem, tested with one Indonesian (3) SIM card:
   (`InvalidArgument`), so no call was placed. The modem also has no USB audio
   interface, so a call would be silent.
 
-Changing the SIM PIN and switching SIM slots have not been tried on hardware.
+Changing the SIM PIN has not been tried on hardware.
+
+**eSIM** on that modem (built-in chip in slot 2): reading the chip works. A download was
+tested up to the point where the operator's server would receive the activation code.
+Installing, using and deleting a profile have not been tried with a real eSIM plan yet.
 
 Other modems should work as far as ModemManager supports them. The pages only offer
 what the modem reports.
@@ -57,7 +63,7 @@ ssh root@192.168.1.1 'apk update && apk add --allow-untrusted /tmp/luci-app-cell
 
 `--allow-untrusted` is needed because the package is not signed by OpenWrt. It works on
 every architecture and also installs `modemmanager`, `luci-proto-modemmanager`,
-`sms-tool` and `kmod-usb-serial-option`.
+`sms-tool`, `qmi-utils` and `kmod-usb-serial-option`.
 
 ## Configuration
 
@@ -88,6 +94,28 @@ connection stays on QMI.
   modem until it is restarted.
 - `AT^USBSWITCH=9008` and `=900E` are blocked, because they put the modem in a download
   mode that needs special tools to leave.
+
+## eSIM
+
+For modems with an eSIM chip that use QMI. Install the extra package first:
+
+```sh
+apk add lpac
+```
+
+Then open **Network → Cellular → eSIM**, paste the activation code of your operator
+(`LPA:1$...`, the text inside the QR code) and download the profile. Ask the operator
+first if the plan works in a router: some allow phones only.
+
+- The modem uses one SIM slot at a time. While the app works with the eSIM chip, mobile
+  data stops: about 20 seconds to read it, a few minutes to download a profile.
+- No second internet connection is needed. The app switches between the eSIM slot and
+  your SIM card for every step of the download. If the router has another connection, it
+  uses that instead.
+- **Use** changes the SIM and the APN together. Without a connection within `rollback`
+  seconds, the previous SIM and APN come back.
+- Most activation codes work only once. Do not delete a profile that you still need.
+- The operator receives the IMEI of the modem and the number of the eSIM chip (EID).
 
 ## Optional: SIP phones
 

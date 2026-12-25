@@ -23,10 +23,16 @@ export function create() {
 			return id;
 		},
 
+		progress: function(id, text) {
+			if (jobs[id]?.state == 'running')
+				jobs[id].progress = text;
+		},
+
 		finish: function(id, result) {
 			let j = jobs[id];
 			if (!j || j.state != 'running')
 				return;
+			delete j.progress;
 			if (result?.error) {
 				j.state = 'error';
 				j.error = result.error;

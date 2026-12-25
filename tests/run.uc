@@ -3,6 +3,7 @@
 
 import { readfile } from 'fs';
 import * as parse from 'cellular.parse';
+import * as qmi from 'cellular.qmi';
 import * as validate from 'cellular.validate';
 import * as jobtable from 'cellular.jobs';
 import { guarded, is_connected } from 'cellular.rollback';
@@ -270,6 +271,51 @@ test('is_connected needs registration and interface', () => {
 	eq(is_connected('home', { up: false }), false);
 	eq(is_connected('home', null), false);
 	eq(is_connected(null, { up: true }), false);
+});
+
+// esim --------------------------------------------------------------------
+
+test('esim: slots from qmicli', () => {
+	eq(parse.qmi_slots(fixture('slots.txt')), [ { slot: 1, active: true, esim: false }, { slot: 2, active: false, esim: true } ]);
+	eq(parse.qmi_slots("error: couldn't get slot status: QMI protocol error (71): 'InvalidQmiCommand'"), []);
+	eq(qmi.device([ 'ttyUSB2 (ignored)', 'cdc-wdm0 (qmi)', 'wwan0 (net)' ]), '/dev/cdc-wdm0');
+	eq(qmi.device([ 'cdc-wdm0 (mbim)' ]), null);
+});
+
+test('esim: activation codes', () => {
+	eq(parse.activation_code('LPA:1$smdp.example.com$AB-12'), { server: 'smdp.example.com', id: 'AB-12', confirm: false });
+	eq(parse.activation_code(' lpa:1$smdp.example.com$ '), { server: 'smdp.example.com', id: '', confirm: false });
+	eq(parse.activation_code('1$smdp.example.com$AB-12$1.3.6.1$1'), { server: 'smdp.example.com', id: 'AB-12', confirm: true });
+	eq(parse.activation_code('LPA:1$smdp.example.com$AB-12$$1')?.confirm, true);
+	for (let bad in [ null, '', 'AB-12', 'LPA:2$smdp.example.com$AB', 'LPA:1$$AB', 'LPA:1$a b$AB', 'LPA:1$a/b$AB', 'LPA:1$a.b$' + INJECT, "LPA:1$a.b$AB\nx" ])
+		eq(parse.activation_code(bad), null, bad);
+});
+
+test('esim: lpac answers', () => {
+	eq(parse.lpac_error({ code: -1, message: 'es9p_authenticate_client', data: 'Refused' }), 'Refused (es9p_authenticate_client)');
+	eq(parse.lpac_error({ code: -1, message: 'euicc_init', data: '' }), 'the eSIM chip refused (euicc_init)');
+	let p = parse.esim_profile({ iccid: '8900', profileState: 'enabled', profileNickname: null, profileName: 'Plan', serviceProviderName: 'Op', icon: 'x' });
+	eq([ p.name, p.provider, p.enabled, p.icon ], [ 'Plan', 'Op', true, null ]);
+	eq(parse.esim_profile({ profileNickname: 'Mine', profileName: 'Plan', profileState: 'disabled' }).name, 'Mine');
+});
+
+test('esim: values', () => {
+	eq(validate.iccid('000000000000000000'), null);
+	for (let bad in [ null, '', '1', INJECT, '-r' ])
+		eq(type(validate.iccid(bad)), 'string', bad);
+	eq(validate.profile_name('Köln'), null);
+	eq(validate.profile_name(''), null);
+	eq(type(validate.profile_name('a\nb')), 'string');
+	eq(type(validate.confirmation('ü')), 'string');
+});
+
+test('jobs: progress while running only', () => {
+	let j = jobtable.create(), id = j.add('esim');
+	j.progress(id, 'Reading');
+	eq(j.get(id).progress, 'Reading');
+	j.finish(id, {});
+	j.progress(id, 'late');
+	eq(j.get(id).progress, null);
 });
 
 // voip --------------------------------------------------------------------

@@ -63,6 +63,18 @@ export function dtmf(v) {
 	return re(v, /^[0-9A-D*#]{1,32}$/) ? null : 'invalid DTMF tones';
 };
 
+export function iccid(v) {
+	return re(v, /^[0-9]{18,20}$/) ? null : 'invalid profile';
+};
+
+export function profile_name(v) {
+	return length(str(v) ?? '') <= 64 && re(v, /^[^[:cntrl:]]*$/) ? null : 'the name must have at most 64 characters';
+};
+
+export function confirmation(v) {
+	return re(v, /^[ -~]{0,64}$/) ? null : 'invalid confirmation code';
+};
+
 export function at(v) {
 	if (!re(v, /^[Aa][Tt][ -~]{0,200}$/))
 		return 'command must start with AT and use printable ASCII';

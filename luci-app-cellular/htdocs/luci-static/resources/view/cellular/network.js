@@ -197,8 +197,13 @@ return view.extend({
 		if (m.sim_slots.length > 1)
 			rows.push(cellular.field(_('SIM slot'), E('div', {}, m.sim_slots.map(function(s) {
 				var active = s.slot == m.primary_slot;
-				var text = _('Slot %d').format(s.slot) + (s.present ? '' : ' (' + _('empty') + ')') + (active ? ' ✓' : '');
+				var text = _('Slot %d').format(s.slot) + (s.esim ? ' (eSIM)' : s.present ? '' : ' (' + _('empty') + ')') + (active ? ' ✓' : '');
 				var b = cellular.button(text, active ? 'cbi-button-positive' : 'cbi-button-neutral', function() {
+					// an eSIM needs a profile and often another APN
+					if (m.esim_slot) {
+						window.location = L.url('admin/network/cellular/esim');
+						return;
+					}
 					cellular.confirm(_('Switch SIM slot'), _('The modem switches to slot %d and reconnects.').format(s.slot), _('Switch'), function() { act('slot', { slot: s.slot }); });
 				});
 				if (active)

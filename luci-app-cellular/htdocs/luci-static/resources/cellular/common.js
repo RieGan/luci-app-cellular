@@ -37,6 +37,8 @@ var api = {
 	set_apn: declare('set_apn', [ 'modem', 'apn', 'iptype', 'auth', 'username', 'password', 'allow_roaming' ]),
 	power: declare('power', [ 'modem', 'op' ]),
 	sim: declare('sim', [ 'modem', 'op', 'pin', 'new_pin', 'puk', 'slot' ]),
+	esim_info: declare('esim_info', [ 'modem' ]),
+	esim: declare('esim', [ 'modem', 'op', 'iccid', 'name', 'code', 'confirmation', 'apn', 'slot' ]),
 	sms_list: declare('sms_list', [ 'modem' ]),
 	sms_send: declare('sms_send', [ 'modem', 'number', 'text' ]),
 	sms_delete: declare('sms_delete', [ 'modem', 'ids' ]),
@@ -49,13 +51,15 @@ function delay(ms) {
 	return new Promise(function(resolve) { window.setTimeout(resolve, ms); });
 }
 
-function waitJob(id, lost) {
+function waitJob(id, progress, lost) {
 	return L.resolveDefault(api.job(id), null).then(function(j) {
 		// a lost reply is not a failed job: ask again for a while
 		if (!j && lost >= 20)
 			throw new Error(_('The cellular service stopped answering.'));
+		if (j && j.progress)
+			progress(j.progress);
 		if (!j || j.state == 'running')
-			return delay(1000).then(function() { return waitJob(id, j ? 0 : (lost || 0) + 1); });
+			return delay(1000).then(function() { return waitJob(id, progress, j ? 0 : (lost || 0) + 1); });
 		if (j.state == 'error')
 			throw new Error(j.error);
 		return j.result || {};
@@ -127,15 +131,16 @@ return baseclass.extend({
 
 	// Runs a method that replies { job } or { error }; shows progress and the outcome
 	run: function(promise, title, note, quiet) {
+		var step = E('p', { 'class': 'spinning' }, _('Please wait…'));
 		if (!quiet)
 			ui.showModal(title, [
-				E('p', { 'class': 'spinning' }, _('Please wait…')),
+				step,
 				note ? E('p', {}, note) : E([])
 			]);
 		return promise.then(function(r) {
 			if (r.error)
 				throw new Error(r.error == 'busy' ? _('Another change is still running. Try again when it has finished.') : r.error);
-			return r.job ? waitJob(r.job) : r;
+			return r.job ? waitJob(r.job, function(text) { step.textContent = _(text) + '…'; }) : r;
 		}).then(function(result) {
 			if (!quiet)
 				ui.hideModal();

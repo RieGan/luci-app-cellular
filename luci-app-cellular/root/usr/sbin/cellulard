@@ -9,6 +9,8 @@ import { mkdir, chmod } from 'fs';
 import { cursor } from 'uci';
 import { openlog, syslog, LOG_PID, LOG_DAEMON, LOG_NOTICE, LOG_ERR } from 'log';
 import * as mm from 'cellular.mm';
+import * as esim from 'cellular.esim';
+import * as parse from 'cellular.parse';
 import * as validate from 'cellular.validate';
 import * as jobtable from 'cellular.jobs';
 
@@ -27,7 +29,7 @@ const cfg = {
 
 let jobs = jobtable.create();
 let state = { modems: [], error: 'starting', updated: null };
-let caches = {};
+let caches = {}, chips = {};
 let live_until = 0, poll_task = null, poll_started = 0, poll_timer, watchdog;
 let current = null, after_poll = [], seen_sms = {}, sms_polls = 0;
 
@@ -113,20 +115,28 @@ function finish(job, result) {
 	});
 }
 
-// name: shown in the job table; fn runs in a worker; force skips the one-at-a-time rule
-function start(name, fn, force) {
+// name: shown in the job table; force skips the one-at-a-time rule.
+// fn runs in a worker and gets a function to report what it is doing.
+function start(name, fn, force, done) {
 	if (current && !force)
 		return { error: 'busy' };
 
 	let job = { id: jobs.add(name), name };
-	job.task = uloop.task(() => {
+	job.task = uloop.task((pipe) => {
 		try {
-			return { result: fn() };
+			return { result: fn((text) => pipe.send({ progress: text })) };
 		}
 		catch (e) {
 			return { result: { error: `internal error: ${e.message}` } };
 		}
-	}, (msg) => finish(job, msg?.result ?? { error: 'worker failed' }));
+	}, (msg) => {
+		if (msg?.progress)
+			return jobs.progress(job.id, msg.progress);
+		let result = msg?.result ?? { error: 'worker failed' };
+		if (done)
+			done(result);
+		finish(job, result);
+	});
 
 	if (!job.task) {
 		jobs.finish(job.id, { error: 'cannot start worker' });
@@ -256,6 +266,66 @@ const methods = {
 					e = e ?? validate.pin(a.new_pin);
 			}
 			return e ? { error: e } : start('sim', () => mm.sim(m, a));
+		})
+	},
+
+	esim_info: {
+		args: { modem: '' },
+		call: function(req) {
+			let m = pick(req.args.modem);
+			if (!m)
+				return { error: state.error ?? 'no modem' };
+			return { slot: m.esim_slot, active: m.esim_slot != null && m.esim_slot == m.primary_slot, installed: esim.installed(), chip: chips[m.id] };
+		}
+	},
+
+	esim: {
+		args: { modem: '', op: '', iccid: '', name: '', code: '', confirmation: '', apn: '', slot: 0 },
+		call: (req) => with_modem(req, req.args.op == 'use' ? 'network' : null, (m, a) => {
+			if (!m.esim_slot)
+				return { error: 'this modem has no eSIM chip' };
+			let e, o = { iccid: a.iccid, name: a.name }, wait = cfg.rollback;
+			if (a.op in [ 'disable', 'rename', 'delete' ] || (a.op == 'use' && length(a.iccid)))
+				e = validate.iccid(a.iccid);
+			if (!(a.op == 'use' && !length(a.iccid)) && !esim.installed())
+				e = 'the package lpac is not installed';
+
+			let ops = {
+				read: (r) => esim.read(m, r, wait),
+				add: (r) => esim.add(m, o, r, wait),
+				rename: (r) => esim.rename(m, o, r, wait),
+				disable: (r) => esim.disable(m, o, r, wait),
+				delete: (r) => esim.remove(m, o, r, wait),
+				send: (r) => esim.send_pending(m, r, wait),
+				use: (r) => esim.use(m, o, r, wait)
+			};
+			if (!ops[a.op])
+				return { error: 'invalid operation' };
+
+			if (a.op == 'rename')
+				e = e ?? validate.profile_name(a.name);
+			else if (a.op == 'add') {
+				o = { code: parse.activation_code(a.code), confirmation: a.confirmation };
+				if (!o.code)
+					e = e ?? 'the activation code must look like LPA:1$server$code';
+				else if (o.code.confirm && !length(a.confirmation))
+					e = e ?? 'this activation code needs a confirmation code';
+				e = e ?? validate.confirmation(a.confirmation ?? '');
+			}
+			else if (a.op == 'use') {
+				o = { iccid: length(a.iccid) ? a.iccid : null, slot: length(a.iccid) ? m.esim_slot : a.slot, apn: a.apn };
+				e = e ?? validate.apn(a.apn);
+				if (!length(filter(m.sim_slots, (s) => s.slot == o.slot)) || (!o.iccid && o.slot == m.primary_slot))
+					e = e ?? 'invalid SIM slot';
+			}
+			if (e)
+				return { error: e };
+
+			return start('esim', ops[a.op], false, (result) => {
+				if (result.chip)
+					chips[m.id] = result.chip;
+				delete result.chip;
+			});
 		})
 	},
 

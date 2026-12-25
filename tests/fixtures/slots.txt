@@ -1,0 +1,18 @@
+[/dev/cdc-wdm0] Successfully got slots status
+[/dev/cdc-wdm0] 2 physical slots found:
+  Physical slot 1:
+     Card status: present
+     Slot status: active
+    Logical slot: 1
+           ICCID: 00000000000000000000
+        Protocol: uicc
+        Num apps: 0
+        Is eUICC: no
+  Physical slot 2:
+     Card status: present
+     Slot status: inactive
+           ICCID: unknown
+        Protocol: uicc
+        Num apps: 0
+        Is eUICC: yes
+             EID: 00000000000000000000000000000000

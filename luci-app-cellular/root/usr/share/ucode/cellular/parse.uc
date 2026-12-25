@@ -259,3 +259,40 @@ export function temps(text) {
 	}
 	return r;
 };
+
+// qmicli --uim-get-slot-status
+export function qmi_slots(out) {
+	let l = [], cur;
+	for (let line in split(out ?? '', '\n')) {
+		let m = match(line, /^ *Physical slot ([0-9]+):/);
+		if (m)
+			push(l, cur = { slot: int(m[1]), active: false, esim: false });
+		else if (cur && match(line, /Slot status: active/))
+			cur.active = true;
+		else if (cur && match(line, /Is eUICC: yes/))
+			cur.esim = true;
+	}
+	return l;
+};
+
+// lpac puts the failed step in "message" and the reason, if any, in "data"
+export function lpac_error(p) {
+	let step = p?.message ?? 'unknown step', why = type(p?.data) == 'string' ? trim(p.data) : '';
+	return length(why) ? `${why} (${step})` : `the eSIM chip refused (${step})`;
+};
+
+export function esim_profile(p) {
+	return {
+		iccid: p.iccid,
+		name: p.profileNickname ?? p.profileName,
+		provider: p.serviceProviderName,
+		enabled: lc(p.profileState ?? '') == 'enabled',
+		class: p.profileClass
+	};
+};
+
+// "LPA:1$server$matching id$oid$1", as in the QR code of an operator
+export function activation_code(s) {
+	let m = match(trim(s ?? ''), /^([Ll][Pp][Aa]:)?1\$([A-Za-z0-9.-]{1,253})\$([A-Za-z0-9-]{0,255})(\$[0-9.]*(\$(1?))?)?$/);
+	return m ? { server: m[2], id: m[3], confirm: m[6] == '1' } : null;
+};

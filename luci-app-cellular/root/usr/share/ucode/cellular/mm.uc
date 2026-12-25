@@ -7,6 +7,7 @@ import { cursor } from 'uci';
 import * as parse from 'cellular.parse';
 import * as at from 'cellular.at';
 import { guarded, is_connected } from 'cellular.rollback';
+import * as qmi from 'cellular.qmi';
 import { run } from 'cellular.run';
 
 const PIDFILE = '/var/run/modemmanager/modemmanager.pid';
@@ -146,6 +147,18 @@ function read_modem(path, cache, cfg, live, mm_pid) {
 				(p) => parse.call(query('-o', p))), (c) => !!c);
 	}
 
+	// ModemManager shows an eSIM slot as empty until the slot is in use
+	let dev = qmi.device(m.ports);
+	cache.qmi_slots ??= dev ? qmi.slots(dev) : [];
+	for (let s in cache.qmi_slots) {
+		if (!s.esim)
+			continue;
+		m.esim_slot = s.slot;
+		for (let x in m.sim_slots)
+			if (x.slot == s.slot)
+				x.esim = true;
+	}
+
 	if (m.sim_path) {
 		if (cache.sim_path != m.sim_path || !cache.sim) {
 			cache.sim = parse.sim(query('-i', m.sim_path));
@@ -220,7 +233,7 @@ function ifup(name) {
 	return failed(run([ 'ifup', name ]));
 }
 
-function wait_connected(id, name, seconds) {
+export function wait_connected(id, name, seconds) {
 	let end = time() + seconds, retry = time() + 20, good = 0;
 
 	while (time() < end) {
@@ -240,16 +253,16 @@ function wait_connected(id, name, seconds) {
 		}
 	}
 	return false;
-}
+};
 
-function uci_values(name, keys) {
+export function uci_values(name, keys) {
 	let c = uci_open(), v = {};
 	for (let k in keys)
 		v[k] = c.get('network', name, k);
 	return v;
-}
+};
 
-function uci_apply(name, values) {
+export function uci_apply(name, values) {
 	let c = uci_open();
 	for (let k, v in values) {
 		if (v == null || v === '')
@@ -258,7 +271,7 @@ function uci_apply(name, values) {
 			c.set('network', name, k, v);
 	}
 	return c.commit('network') === true ? ifup(name) : 'cannot write /etc/config/network';
-}
+};
 
 function change_uci(m, values, seconds) {
 	let name = m.network.name, old = uci_values(name, keys(values));
@@ -268,6 +281,11 @@ function change_uci(m, values, seconds) {
 		wait: (s) => wait_connected(m.id, name, s)
 	}, seconds);
 }
+
+export function switch_slot(id, slot) {
+	let m = find(id);
+	return m ? failed(mmcli('-m', m.path, '--timeout=60', `--set-primary-sim-slot=${slot}`)) : 'modem not found';
+};
 
 export function set_mode(m, mode, seconds) {
 	return change_uci(m, { allowedmode: mode.allowed, preferredmode: mode.preferred }, seconds);
@@ -348,8 +366,8 @@ export function sim(m, a) {
 
 	switch (a.op) {
 	case 'slot':
-		r = mmcli('-m', m.path, '--timeout=60', `--set-primary-sim-slot=${a.slot}`);
-		return r.code ? { error: parse.error_text(r.out) } : {};
+		r = switch_slot(m.id, a.slot);
+		return r ? { error: r } : {};
 	case 'pin':
 		r = mmcli('-i', m.sim_path, `--pin=${pin}`);
 		break;

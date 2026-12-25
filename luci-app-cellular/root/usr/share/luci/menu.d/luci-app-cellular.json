@@ -27,6 +27,14 @@
 			"path": "cellular/network"
 		}
 	},
+	"admin/network/cellular/esim": {
+		"title": "eSIM",
+		"order": 25,
+		"action": {
+			"type": "view",
+			"path": "cellular/esim"
+		}
+	},
 	"admin/network/cellular/sms": {
 		"title": "SMS",
 		"order": 30,
