@@ -1,0 +1,14 @@
+{
+	"luci-app-cellular-voip": {
+		"description": "Grant access to the SIP phones page",
+		"read": {
+			"ubus": {
+				"cellular_voip": [ "status" ]
+			},
+			"uci": [ "cellular_voip" ]
+		},
+		"write": {
+			"uci": [ "cellular_voip" ]
+		}
+	}
+}

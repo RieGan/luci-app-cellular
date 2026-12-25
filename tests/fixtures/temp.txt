@@ -1,0 +1,6 @@
+AT^TEMP?
+
+PA: 58C
+Skin Sensor: 58C
+TSENS: 62C
+

@@ -1,0 +1,8 @@
+
+config cellular 'main'
+	option enabled '1'
+	option interval '10'
+	option rollback '90'
+	option at_bind '0'
+	option sms_log '1'
+	option calls 'auto'

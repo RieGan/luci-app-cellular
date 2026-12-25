@@ -1,0 +1,54 @@
+{
+	"admin/network/cellular": {
+		"title": "Cellular",
+		"order": 15,
+		"action": {
+			"type": "alias",
+			"path": "admin/network/cellular/overview"
+		},
+		"depends": {
+			"acl": [ "luci-app-cellular" ],
+			"uci": { "cellular": true }
+		}
+	},
+	"admin/network/cellular/overview": {
+		"title": "Overview",
+		"order": 10,
+		"action": {
+			"type": "view",
+			"path": "cellular/overview"
+		}
+	},
+	"admin/network/cellular/network": {
+		"title": "Network settings",
+		"order": 20,
+		"action": {
+			"type": "view",
+			"path": "cellular/network"
+		}
+	},
+	"admin/network/cellular/sms": {
+		"title": "SMS",
+		"order": 30,
+		"action": {
+			"type": "view",
+			"path": "cellular/sms"
+		}
+	},
+	"admin/network/cellular/calls": {
+		"title": "Calls",
+		"order": 40,
+		"action": {
+			"type": "view",
+			"path": "cellular/calls"
+		}
+	},
+	"admin/network/cellular/advanced": {
+		"title": "Advanced",
+		"order": 60,
+		"action": {
+			"type": "view",
+			"path": "cellular/advanced"
+		}
+	}
+}

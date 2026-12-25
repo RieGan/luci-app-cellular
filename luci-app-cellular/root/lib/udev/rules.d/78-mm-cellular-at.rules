@@ -1,0 +1,4 @@
+# luci-app-cellular uses the serial ports of this modem itself; ModemManager keeps to QMI.
+ACTION!="add|change|move|bind", GOTO="cellular_at_end"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="05c6", ATTRS{idProduct}=="9025", ENV{ID_MM_PORT_IGNORE}="1"
+LABEL="cellular_at_end"

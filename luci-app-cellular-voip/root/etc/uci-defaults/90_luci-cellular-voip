@@ -1,0 +1,4 @@
+#!/bin/sh
+# the file holds SIP passwords
+chmod 0600 /etc/config/cellular_voip
+exit 0

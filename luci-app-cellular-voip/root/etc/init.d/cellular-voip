@@ -1,0 +1,53 @@
+#!/bin/sh /etc/rc.common
+
+# after network (20), before asterisk (99)
+START=90
+USE_PROCD=1
+
+start_service() {
+	local enabled managed changed
+
+	config_load cellular_voip
+	config_get_bool enabled main enabled 0
+	config_get_bool managed main managed 0
+
+	/usr/libexec/cellular-voip/render
+	case "$?" in
+		0) changed=1 ;;
+		2) changed=0 ;;
+		*) return 1 ;;
+	esac
+
+	if [ "$enabled" = "1" ]; then
+		if [ "$(uci -q get asterisk.general.enabled)" != "1" ]; then
+			uci -q set asterisk.general.enabled='1' && uci commit asterisk
+			uci -q set cellular_voip.main.managed='1' && uci commit cellular_voip
+			changed=1
+		fi
+	elif [ "$managed" = "1" ]; then
+		/etc/init.d/asterisk stop
+		uci -q set asterisk.general.enabled='0' && uci commit asterisk
+		uci -q delete cellular_voip.main.managed && uci commit cellular_voip
+		changed=0
+	fi
+
+	if [ "$changed" = "1" ] && [ "$(uci -q get asterisk.general.enabled)" = "1" ]; then
+		/etc/init.d/asterisk restart
+	fi
+	return 0
+}
+
+reload_service() {
+	start
+}
+
+service_triggers() {
+	local lan
+	procd_add_reload_trigger cellular_voip
+	config_load cellular_voip
+	config_get lan main lan lan
+	# phones are allowed by LAN subnet, which is only known once the interface is up
+	for lan in $lan; do
+		procd_add_interface_trigger "interface.*.up" "$lan" /etc/init.d/cellular-voip reload
+	done
+}

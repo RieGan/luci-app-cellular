@@ -1,0 +1,34 @@
+'use strict';
+
+import { popen, readfile } from 'fs';
+import { load, lan_addresses } from 'cellular_voip.config';
+import { registration, contacts } from 'cellular_voip.status';
+
+function asterisk(cmd) {
+	let p = popen(`asterisk -rx '${cmd}' 2>/dev/null`);
+	let out = p?.read('all');
+	return p?.close() == 0 ? out : null;
+}
+
+return {
+	cellular_voip: {
+		status: {
+			call: function() {
+				let cfg = load();
+				let r = {
+					enabled: cfg.enabled,
+					addresses: map(lan_addresses(cfg.lan), (a) => a.address),
+					trunk: length(cfg.trunk?.server) > 0
+				};
+				let err = readfile('/var/run/cellular-voip.error');
+				if (err)
+					r.error = err;
+
+				let reg = asterisk('pjsip show registrations');
+				if (reg == null)
+					return { ...r, running: false };
+				return { ...r, running: true, registration: registration(reg), online: contacts(asterisk('pjsip show contacts')) };
+			}
+		}
+	}
+};

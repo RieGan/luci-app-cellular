@@ -1,0 +1,17 @@
+{
+	"luci-app-cellular": {
+		"description": "Grant access to the cellular modem app",
+		"read": {
+			"ubus": {
+				"cellular": [ "status", "job", "sms_list" ]
+			},
+			"uci": [ "cellular" ]
+		},
+		"write": {
+			"ubus": {
+				"cellular": [ "set_mode", "set_bands", "scan", "set_operator", "set_apn", "power", "sim", "sms_send", "sms_delete", "ussd", "call", "at_command" ]
+			},
+			"uci": [ "cellular" ]
+		}
+	}
+}

@@ -1,0 +1,19 @@
+#!/bin/sh
+# Runs before the package is removed: undo every change made to Asterisk.
+
+if [ "$(uci -q get cellular_voip.main.managed)" = "1" ]; then
+	/etc/init.d/asterisk stop
+	uci -q set asterisk.general.enabled='0' && uci commit asterisk
+	uci -q delete cellular_voip.main.managed && uci commit cellular_voip
+fi
+
+for f in pjsip.conf extensions.conf; do
+	[ -f "/etc/asterisk/$f" ] && sed -i "\\|^#tryinclude cellular/$f\$|d" "/etc/asterisk/$f"
+done
+rm -rf /etc/asterisk/cellular /var/run/cellular-voip.error
+
+# the user runs Asterisk for something else: drop our part from it
+if [ "$(uci -q get asterisk.general.enabled)" = "1" ]; then
+	/etc/init.d/asterisk restart
+fi
+exit 0

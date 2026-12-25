@@ -1,0 +1,12 @@
+
+config voip 'main'
+	option enabled '0'
+	list lan 'lan'
+
+config trunk 'trunk'
+	option server ''
+	option port '5060'
+	option transport 'udp'
+	option username ''
+	option password ''
+	option caller_id ''

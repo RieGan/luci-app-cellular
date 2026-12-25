@@ -1,0 +1,358 @@
+#!/usr/bin/ucode
+// cellulard: publishes the ubus object "cellular" for luci-app-cellular.
+// The main loop never blocks: polling and every action run in forked workers.
+'use strict';
+
+import * as uloop from 'uloop';
+import * as libubus from 'ubus';
+import { mkdir, chmod } from 'fs';
+import { cursor } from 'uci';
+import { openlog, syslog, LOG_PID, LOG_DAEMON, LOG_NOTICE, LOG_ERR } from 'log';
+import * as mm from 'cellular.mm';
+import * as validate from 'cellular.validate';
+import * as jobtable from 'cellular.jobs';
+
+const LIVE_SECONDS = 30, LIVE_INTERVAL = 5, CALL_INTERVAL = 2;
+
+let ctx = cursor();
+let opt = (k, def) => ctx.get('cellular', 'main', k) ?? def;
+
+const cfg = {
+	interval: validate.clamp(opt('interval'), 5, 60, 10),
+	rollback: validate.clamp(opt('rollback'), 30, 300, 90),
+	at_bind: opt('at_bind', '0') == '1',
+	sms_log: opt('sms_log', '1') == '1',
+	calls: opt('calls', 'auto') != 'off'
+};
+
+let jobs = jobtable.create();
+let state = { modems: [], error: 'starting', updated: null };
+let caches = {};
+let live_until = 0, poll_task = null, poll_started = 0, poll_timer, watchdog;
+let current = null, after_poll = [], seen_sms = {}, sms_polls = 0;
+
+openlog('cellulard', LOG_PID, LOG_DAEMON);
+mkdir('/var/run/cellular', 0700);
+chmod('/var/run/cellular', 0700);
+mkdir('/var/run/cellular/uci', 0700);
+
+function next_delay() {
+	for (let m in state.modems)
+		for (let c in m.calls ?? [])
+			if (c.state != 'terminated')
+				return CALL_INTERVAL;
+	return time() < live_until ? min(LIVE_INTERVAL, cfg.interval) : cfg.interval;
+}
+
+function log_new_sms() {
+	let ready = false;
+	for (let m in state.modems) {
+		for (let s in m.sms ?? []) {
+			if (!s.incoming || s.state != 'received')
+				continue;
+			// not the object path: it changes when the modem resets
+			let key = `${s.number}\n${s.time}\n${s.text}`;
+			// MM loads stored messages gradually, so the first polls only learn
+			if (!seen_sms[key] && sms_polls >= 3 && cfg.sms_log)
+				syslog(LOG_NOTICE, 'New SMS from %s', s.number ?? 'unknown');
+			seen_sms[key] = true;
+		}
+		ready = ready || (m.caps.sms && m.state in [ 'enabled', 'searching', 'registered', 'connecting', 'connected' ]);
+	}
+	if (ready)
+		sms_polls++;
+}
+
+function poll_done(snap) {
+	poll_task = null;
+	if (snap) {
+		caches = snap.caches;
+		state = { modems: snap.modems, error: snap.error, updated: time() };
+		log_new_sms();
+	}
+	let waiting = after_poll;
+	after_poll = [];
+	for (let fn in waiting)
+		fn();
+	poll_timer.set(next_delay() * 1000);
+}
+
+function poll() {
+	if (poll_task)
+		return;
+	let live = time() < live_until, prev = caches;
+	let c = { ...cfg, at_busy: current?.name == 'at_command' };
+	poll_started = time();
+	poll_task = uloop.task(() => mm.snapshot(prev, c, live), poll_done);
+	if (!poll_task)
+		poll_timer.set(cfg.interval * 1000);
+}
+
+// Report a job as finished only once the status shows its effect
+function refresh_then(fn) {
+	if (poll_task) {
+		// the running poll may have started before the change
+		push(after_poll, () => {
+			push(after_poll, fn);
+			poll_timer.set(1);
+		});
+		return;
+	}
+	push(after_poll, fn);
+	poll();
+}
+
+function finish(job, result) {
+	if (job.over)
+		return;
+	job.over = true;
+	refresh_then(() => {
+		if (current == job)
+			current = null;
+		jobs.finish(job.id, result);
+	});
+}
+
+// name: shown in the job table; fn runs in a worker; force skips the one-at-a-time rule
+function start(name, fn, force) {
+	if (current && !force)
+		return { error: 'busy' };
+
+	let job = { id: jobs.add(name), name };
+	job.task = uloop.task(() => {
+		try {
+			return { result: fn() };
+		}
+		catch (e) {
+			return { result: { error: `internal error: ${e.message}` } };
+		}
+	}, (msg) => finish(job, msg?.result ?? { error: 'worker failed' }));
+
+	if (!job.task) {
+		jobs.finish(job.id, { error: 'cannot start worker' });
+		return { error: 'cannot start worker' };
+	}
+	if (!force)
+		current = job;
+	return { job: job.id };
+}
+
+function pick(id) {
+	for (let m in state.modems)
+		if (!id || m.id == id)
+			return m;
+	return null;
+}
+
+// Common checks for methods that change something
+function with_modem(req, need, fn) {
+	let m = pick(req.args.modem);
+	if (!m)
+		return { error: state.error ?? 'no modem' };
+	if (need == 'network' && !m.network)
+		return { error: 'no interface configured for this modem' };
+	if (need in [ 'sms', 'voice', 'ussd', 'at' ] && !m.caps[need])
+		return { error: 'not supported by this modem' };
+	return fn(m, req.args);
+}
+
+function public_modem(m) {
+	let o = { ...m, sms_count: length(m.sms ?? []) };
+	delete o.sms;
+	delete o.key;
+	return o;
+}
+
+const methods = {
+	status: {
+		args: { live: false },
+		call: function(req) {
+			if (req.args.live) {
+				let was = time() < live_until;
+				live_until = time() + LIVE_SECONDS;
+				if (!was)
+					poll_timer.set(1);
+			}
+			let r = { modems: map(state.modems, public_modem), updated: state.updated, calls_enabled: cfg.calls, at_bind: cfg.at_bind, rollback: cfg.rollback };
+			if (state.error)
+				r.error = state.error;
+			if (current)
+				r.job = { id: current.id, name: current.name };
+			return r;
+		}
+	},
+
+	job: {
+		args: { id: '' },
+		call: (req) => jobs.get(req.args.id ?? '')
+	},
+
+	set_mode: {
+		args: { modem: '', allowed: '', preferred: '' },
+		call: (req) => with_modem(req, 'network', (m, a) => {
+			let v = validate.mode(a.allowed, a.preferred, m.supported_modes);
+			return v.error ? v : start('set_mode', () => mm.set_mode(m, v, cfg.rollback));
+		})
+	},
+
+	set_bands: {
+		args: { modem: '', bands: [] },
+		call: (req) => with_modem(req, 'network', (m, a) => {
+			let e = validate.bands(a.bands, m.supported_bands);
+			return e ? { error: e } : start('set_bands', () => mm.set_bands(m, a.bands, cfg.rollback));
+		})
+	},
+
+	scan: {
+		args: { modem: '' },
+		call: (req) => with_modem(req, null, (m) => start('scan', () => mm.scan(m)))
+	},
+
+	set_operator: {
+		args: { modem: '', plmn: '' },
+		call: (req) => with_modem(req, 'network', (m, a) => {
+			let e = validate.plmn(a.plmn);
+			return e ? { error: e } : start('set_operator', () => mm.set_operator(m, a.plmn, cfg.rollback));
+		})
+	},
+
+	set_apn: {
+		args: { modem: '', apn: '', iptype: '', auth: '', username: '', password: '', allow_roaming: true },
+		call: (req) => with_modem(req, 'network', (m, a) => {
+			let e = validate.apn(a.apn) ?? validate.iptype(a.iptype) ?? validate.auth(a.auth) ??
+				validate.credential(a.username ?? '') ?? validate.credential(a.password ?? '');
+			return e ? { error: e } : start('set_apn', () => mm.set_apn(m, a, cfg.rollback));
+		})
+	},
+
+	power: {
+		args: { modem: '', op: '' },
+		call: (req) => with_modem(req, null, (m, a) => {
+			if (!(a.op in [ 'on', 'low', 'reset' ]))
+				return { error: 'invalid operation' };
+			return start('power', () => mm.power(m, a.op, cfg.rollback));
+		})
+	},
+
+	sim: {
+		args: { modem: '', op: '', pin: '', new_pin: '', puk: '', slot: 0 },
+		call: (req) => with_modem(req, null, (m, a) => {
+			let e;
+			if (a.op == 'slot') {
+				let s = filter(m.sim_slots, (x) => x.slot == a.slot);
+				e = length(s) ? null : 'invalid SIM slot';
+			}
+			else if (!(a.op in [ 'pin', 'puk', 'enable_pin', 'disable_pin', 'change_pin' ]))
+				e = 'invalid operation';
+			else if (!m.sim_path)
+				e = 'no SIM card';
+			else {
+				e = validate.pin(a.pin);
+				if (a.op == 'puk')
+					e = e ?? validate.puk(a.puk) ?? validate.pin_retries(m.unlock_retries, 'sim-puk');
+				else
+					e = e ?? validate.pin_retries(m.unlock_retries, 'sim-pin');
+				if (a.op == 'change_pin')
+					e = e ?? validate.pin(a.new_pin);
+			}
+			return e ? { error: e } : start('sim', () => mm.sim(m, a));
+		})
+	},
+
+	sms_list: {
+		args: { modem: '' },
+		call: function(req) {
+			let m = pick(req.args.modem);
+			return m ? { messages: m.sms ?? [], supported: m.caps.sms } : { messages: [], error: state.error ?? 'no modem' };
+		}
+	},
+
+	sms_send: {
+		args: { modem: '', number: '', text: '' },
+		call: (req) => with_modem(req, 'sms', (m, a) => {
+			let e = validate.number(a.number) ?? validate.text(a.text);
+			return e ? { error: e } : start('sms_send', () => mm.sms_send(m, a.number, a.text));
+		})
+	},
+
+	sms_delete: {
+		args: { modem: '', ids: [] },
+		call: (req) => with_modem(req, 'sms', (m, a) => {
+			let known = map(m.sms ?? [], (s) => s.id);
+			if (type(a.ids) != 'array' || !length(a.ids) || length(filter(a.ids, (i) => !(i in known))))
+				return { error: 'no such message' };
+			return start('sms_delete', () => mm.sms_delete(m, a.ids));
+		})
+	},
+
+	ussd: {
+		args: { modem: '', op: '', text: '' },
+		call: (req) => with_modem(req, 'ussd', (m, a) => {
+			let e = a.op == 'start' ? validate.ussd(a.text) :
+				(a.op == 'respond' ? validate.ussd_reply(a.text) :
+				(a.op == 'cancel' ? null : 'invalid operation'));
+			return e ? { error: e } : start('ussd', () => mm.ussd(m, a.op, a.text));
+		})
+	},
+
+	call: {
+		args: { modem: '', op: '', id: 0, number: '', tones: '' },
+		call: function(req) {
+			if (!cfg.calls)
+				return { error: 'calls disabled' };
+			return with_modem(req, 'voice', (m, a) => {
+				let e;
+				if (a.op == 'dial')
+					e = validate.number(a.number);
+				else if (a.op == 'dtmf')
+					e = validate.dtmf(a.tones);
+				else if (!(a.op in [ 'answer', 'hangup' ]))
+					e = 'invalid operation';
+				if (e)
+					return { error: e };
+				// ending a call must work even while a network scan runs
+				return start('call', () => mm.call(m, a), a.op == 'hangup');
+			});
+		}
+	},
+
+	at_command: {
+		args: { modem: '', cmd: '' },
+		call: (req) => with_modem(req, 'at', (m, a) => {
+			let e = validate.at(a.cmd);
+			return e ? { error: e } : start('at_command', () => mm.at_command(m, a.cmd));
+		})
+	}
+};
+
+// uhttpd adds the session id to every call from the browser, and ubus rejects
+// arguments that are not declared
+for (let name, m in methods)
+	m.args.ubus_rpc_session = '';
+
+uloop.init();
+
+let conn = libubus.connect(), object = null;
+// after a restart the previous instance may still hold the name
+for (let i = 0; conn && !object && i < 10; i++)
+	if (!(object = conn.publish('cellular', methods)))
+		sleep(500);
+if (!object) {
+	syslog(LOG_ERR, 'cannot publish ubus object');
+	exit(1);
+}
+
+poll_timer = uloop.timer(1, poll);
+
+// A crashed worker sends nothing back
+watchdog = uloop.interval(5000, () => {
+	if (current && !current.over && current.task.finished())
+		finish(current, { error: 'worker failed' });
+	if (poll_task && poll_task.finished())
+		poll_done(null);
+	else if (poll_task && time() - poll_started > 300)
+		poll_task.kill();
+});
+
+uloop.run();
+uloop.done();

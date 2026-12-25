@@ -1,0 +1,465 @@
+// ModemManager, netifd and UCI access. Everything here blocks, so the daemon
+// only calls it from uloop.task() workers.
+'use strict';
+
+import { readfile, writefile, unlink, glob } from 'fs';
+import { cursor } from 'uci';
+import * as parse from 'cellular.parse';
+import * as at from 'cellular.at';
+import { guarded, is_connected } from 'cellular.rollback';
+import { run } from 'cellular.run';
+
+const PIDFILE = '/var/run/modemmanager/modemmanager.pid';
+const RUNDIR = '/var/run/cellular';
+
+function mmcli(...args) {
+	return run([ 'mmcli', ...args ]);
+}
+
+function query(...args) {
+	let r = run([ 'mmcli', '-J', ...args ]);
+	return r.code ? null : parse.decode(r.out);
+}
+
+function failed(r) {
+	return r.code ? parse.error_text(r.out) : null;
+}
+
+function uci_open() {
+	// own delta directory: never commit changes someone else left uncommitted
+	let c = cursor('/etc/config', RUNDIR + '/uci');
+	c.load('network');
+	return c;
+}
+
+function find_iface(device) {
+	let r = null;
+	uci_open().foreach('network', 'interface', (s) => {
+		if (!r && s.proto == 'modemmanager' && s.device == device)
+			r = s;
+	});
+	return r;
+}
+
+function iface_status(name) {
+	let r = run([ 'ubus', 'call', 'network.interface.' + name, 'status' ]);
+	try {
+		return r.code ? null : json(r.out);
+	}
+	catch (e) {
+		return null;
+	}
+}
+
+function first(v) {
+	return type(v) == 'array' ? v[0] : v;
+}
+
+function network_info(device) {
+	let s = find_iface(device);
+	if (!s)
+		return null;
+
+	let st = iface_status(s['.name']), dev = st?.l3_device;
+	let stat = (n) => dev ? parse.num(trim(readfile(`/sys/class/net/${dev}/statistics/${n}`) ?? '')) : null;
+
+	return {
+		name: s['.name'],
+		apn: s.apn ?? '',
+		iptype: s.iptype ?? 'ipv4v6',
+		auth: first(s.allowedauth) ?? 'none',
+		username: s.username ?? '',
+		has_password: !!s.password,
+		plmn: s.plmn ?? '',
+		allowedmode: s.allowedmode ?? '',
+		preferredmode: s.preferredmode ?? '',
+		allow_roaming: s.allow_roaming !== '0',
+		up: st?.up === true,
+		pending: st?.pending === true,
+		uptime: st?.uptime,
+		device: dev,
+		ipv4: map(st?.['ipv4-address'] ?? [], (a) => a.address),
+		ipv6: map([ ...(st?.['ipv6-address'] ?? []), ...(st?.['ipv6-prefix-assignment'] ?? []) ], (a) => a.address),
+		errors: map(st?.errors ?? [], (e) => e.code),
+		rx_bytes: stat('rx_bytes'),
+		tx_bytes: stat('tx_bytes')
+	};
+}
+
+function has_audio(physdev) {
+	for (let f in glob(physdev + '/*/bInterfaceClass'))
+		if (trim(readfile(f) ?? '') == '01')
+			return true;
+	return false;
+}
+
+function read_caps(m) {
+	let ok = (arg) => mmcli('-m', m.path, arg).code == 0;
+	return {
+		sms: ok('--messaging-status'),
+		voice: ok('--voice-status'),
+		ussd: ok('--3gpp-ussd-status'),
+		location: ok('--location-status'),
+		audio: has_audio(m.physdev)
+	};
+}
+
+function locked(m) {
+	return m.state in [ 'failed', 'locked', 'initializing', 'unknown' ];
+}
+
+function read_sms(m, cache) {
+	let known = cache.sms ?? {}, now = {}, l = [];
+	for (let p in parse.paths(query('-m', m.path, '--messaging-list-sms'), 'modem.messaging.sms')) {
+		let s = known[p];
+		// a message still arriving or being sent will change
+		if (!s || !(s.state in [ 'received', 'sent', 'stored' ]))
+			s = parse.sms(query('-s', p));
+		if (!s)
+			continue;
+		now[p] = s;
+		push(l, s);
+	}
+	cache.sms = now;
+	return l;
+}
+
+function read_modem(path, cache, cfg, live, mm_pid) {
+	let m = parse.modem(query('-m', path));
+	if (!m)
+		return null;
+
+	if (!cache.caps || cache.locked != locked(m)) {
+		cache.caps = read_caps(m);
+		cache.locked = locked(m);
+	}
+	m.caps = { ...cache.caps };
+
+	if (!locked(m)) {
+		if (!cache.signal_setup)
+			cache.signal_setup = mmcli('-m', path, `--signal-setup=${cfg.interval}`).code == 0;
+		m.signal = parse.signal(query('-m', path, '--signal-get'));
+		if (m.caps.sms)
+			m.sms = read_sms(m, cache);
+		if (m.caps.voice && cfg.calls)
+			m.calls = filter(map(parse.paths(query('-m', path, '--voice-list-calls'), 'modem.voice.call'),
+				(p) => parse.call(query('-o', p))), (c) => !!c);
+	}
+
+	if (m.sim_path) {
+		if (cache.sim_path != m.sim_path || !cache.sim) {
+			cache.sim = parse.sim(query('-i', m.sim_path));
+			cache.sim_path = m.sim_path;
+		}
+		m.sim = cache.sim;
+	}
+
+	for (let b in m.bearers) {
+		let info = parse.bearer(query('-b', b));
+		if (info?.connected || !m.bearer)
+			m.bearer = info;
+	}
+	delete m.bearers;
+
+	m.network = network_info(m.device);
+
+	m.at_supported = at.supported(m.physdev);
+	if (cfg.at_bind && m.at_supported) {
+		at.bind(m.physdev, mm_pid);
+		m.at_port = at.port(m.physdev);
+	}
+	m.caps.at = !!m.at_port;
+
+	if (live && !locked(m)) {
+		cache.cells = filter(map(query('-m', path, '--get-cell-info')?.modem?.generic?.['cell-info'] ?? [], parse.cell), (c) => !!c);
+		if (m.caps.location)
+			cache.location = query('-m', path, '--location-get')?.modem?.location;
+		if (m.at_port && !cfg.at_busy) {
+			let t = parse.temps(at.command(m.at_port, 'AT^TEMP?', 5).out);
+			cache.temperature = length(t) ? { max: max(...map(t, (x) => x.value)), list: t } : null;
+		}
+	}
+	m.cells = cache.cells ?? [];
+	m.location = cache.location;
+	m.temperature = cache.temperature;
+
+	return m;
+}
+
+// caches: per-modem data kept between polls, keyed by MM process and object path,
+// because MM reuses the same paths after a restart.
+export function snapshot(caches, cfg, live) {
+	let doc = query('-L');
+	if (!doc)
+		return { modems: [], error: 'ModemManager not running', caches: {} };
+
+	let pid = trim(readfile(PIDFILE) ?? ''), modems = [], next = {};
+	for (let path in parse.paths(doc, 'modem-list')) {
+		let key = `${pid}:${path}`, c = caches?.[key] ?? {};
+		let m = read_modem(path, c, cfg, live, pid);
+		if (m) {
+			m.key = key;
+			push(modems, m);
+			next[key] = c;
+		}
+	}
+	return { modems, caches: next };
+};
+
+// The object path changes after a reset, the device identifier does not
+function find(id) {
+	for (let path in parse.paths(query('-L'), 'modem-list')) {
+		let m = parse.modem(query('-m', path));
+		if (m?.id == id)
+			return m;
+	}
+	return null;
+}
+
+function ifup(name) {
+	return failed(run([ 'ifup', name ]));
+}
+
+function wait_connected(id, name, seconds) {
+	let end = time() + seconds, retry = time() + 20, good = 0;
+
+	while (time() < end) {
+		sleep(1000);
+		let st = iface_status(name);
+		if (st?.up === true && is_connected(find(id)?.registration, st)) {
+			// once could be a leftover from before the change took effect
+			if (++good >= 3)
+				return true;
+			continue;
+		}
+		good = 0;
+		// netifd gives up after one failed attempt, e.g. while the modem still searches
+		if (time() >= retry && st && !st.up && !st.pending) {
+			ifup(name);
+			retry = time() + 20;
+		}
+	}
+	return false;
+}
+
+function uci_values(name, keys) {
+	let c = uci_open(), v = {};
+	for (let k in keys)
+		v[k] = c.get('network', name, k);
+	return v;
+}
+
+function uci_apply(name, values) {
+	let c = uci_open();
+	for (let k, v in values) {
+		if (v == null || v === '')
+			c.delete('network', name, k);
+		else
+			c.set('network', name, k, v);
+	}
+	return c.commit('network') === true ? ifup(name) : 'cannot write /etc/config/network';
+}
+
+function change_uci(m, values, seconds) {
+	let name = m.network.name, old = uci_values(name, keys(values));
+	return guarded({
+		apply: () => uci_apply(name, values),
+		restore: () => uci_apply(name, old),
+		wait: (s) => wait_connected(m.id, name, s)
+	}, seconds);
+}
+
+export function set_mode(m, mode, seconds) {
+	return change_uci(m, { allowedmode: mode.allowed, preferredmode: mode.preferred }, seconds);
+};
+
+export function set_operator(m, plmn, seconds) {
+	return change_uci(m, { plmn }, seconds);
+};
+
+export function set_apn(m, a, seconds) {
+	let v = {
+		apn: a.apn,
+		iptype: a.iptype,
+		allowedauth: [ a.auth ],
+		username: a.username ?? '',
+		allow_roaming: a.allow_roaming === false ? '0' : null
+	};
+	if (a.password != null)
+		v.password = a.password;
+	return change_uci(m, v, seconds);
+};
+
+export function set_bands(m, bands, seconds) {
+	let name = m.network.name;
+	let set = function(l) {
+		let cur = find(m.id);
+		if (!cur)
+			return 'modem not found';
+		return failed(mmcli('-m', cur.path, '--set-current-bands=' + join('|', l))) ?? ifup(name);
+	};
+	return guarded({
+		apply: () => set(bands),
+		restore: () => set(m.current_bands),
+		wait: (s) => wait_connected(m.id, name, s)
+	}, seconds);
+};
+
+export function scan(m) {
+	let r = run([ 'mmcli', '-J', '--timeout=300', '-m', m.path, '--3gpp-scan' ]);
+	return r.code ? { error: parse.error_text(r.out) } : { networks: parse.scan(parse.decode(r.out)) };
+};
+
+export function power(m, op, seconds) {
+	let name = m.network?.name, err;
+
+	if (op == 'low') {
+		if (name)
+			run([ 'ifdown', name ]);
+		// MM only changes the power state of a disabled modem
+		err = failed(mmcli('-m', m.path, '--timeout=60', '--disable')) ??
+			failed(mmcli('-m', m.path, '--timeout=60', '--set-power-state-low'));
+		return err ? { error: err } : {};
+	}
+
+	if (op == 'on') {
+		err = failed(mmcli('-m', m.path, '--timeout=60', '--set-power-state-on'));
+		if (!err)
+			err = name ? ifup(name) : failed(mmcli('-m', m.path, '--timeout=60', '--enable'));
+		return err ? { error: err } : {};
+	}
+
+	err = failed(mmcli('-m', m.path, '--timeout=60', '--reset'));
+	if (err)
+		return { error: err };
+
+	sleep(10000);
+	for (let end = time() + 150; !find(m.id); sleep(2000))
+		if (time() > end)
+			return { error: 'the modem did not come back after the reset' };
+
+	if (name && !wait_connected(m.id, name, seconds))
+		return { error: `the modem is back, but there is no connection after ${seconds} s` };
+	return {};
+};
+
+export function sim(m, a) {
+	let r, pin = a.pin;
+
+	switch (a.op) {
+	case 'slot':
+		r = mmcli('-m', m.path, '--timeout=60', `--set-primary-sim-slot=${a.slot}`);
+		return r.code ? { error: parse.error_text(r.out) } : {};
+	case 'pin':
+		r = mmcli('-i', m.sim_path, `--pin=${pin}`);
+		break;
+	case 'puk':
+		r = mmcli('-i', m.sim_path, `--puk=${a.puk}`, `--pin=${pin}`);
+		break;
+	case 'enable_pin':
+		r = mmcli('-i', m.sim_path, '--enable-pin', `--pin=${pin}`);
+		break;
+	case 'disable_pin':
+		r = mmcli('-i', m.sim_path, '--disable-pin', `--pin=${pin}`);
+		break;
+	case 'change_pin':
+		r = mmcli('-i', m.sim_path, `--change-pin=${a.new_pin}`, `--pin=${pin}`);
+		pin = a.new_pin;
+		break;
+	}
+	if (r.code)
+		return { error: parse.error_text(r.out) };
+
+	// netifd unlocks the SIM with this PIN on every ifup
+	if (m.network && a.op != 'disable_pin') {
+		let c = uci_open();
+		c.set('network', m.network.name, 'pincode', pin);
+		c.commit('network');
+		if (a.op in [ 'pin', 'puk' ])
+			ifup(m.network.name);
+		else
+			run([ 'ubus', 'call', 'network', 'reload' ]);
+	}
+	return {};
+};
+
+export function sms_send(m, number, text) {
+	let file = `${RUNDIR}/sms.${time()}`, r;
+
+	// RUNDIR is 0700, so the text is never readable by others
+	if (writefile(file, text) == null)
+		return { error: 'cannot write temporary file' };
+	r = mmcli('-m', m.path, `--messaging-create-sms=number="${number}"`, `--messaging-create-sms-with-text=${file}`);
+	unlink(file);
+
+	let path = r.code ? null : parse.created(r.out, 'SMS');
+	if (!path)
+		return { error: parse.error_text(r.out) };
+
+	r = mmcli('-s', path, '--timeout=120', '--send');
+	if (r.code) {
+		mmcli('-m', m.path, `--messaging-delete-sms=${path}`);
+		return { error: parse.error_text(r.out) };
+	}
+	return parse.sms(query('-s', path)) ?? {};
+};
+
+export function sms_delete(m, ids) {
+	let deleted = 0, err;
+	for (let p in parse.paths(query('-m', m.path, '--messaging-list-sms'), 'modem.messaging.sms')) {
+		if (!(parse.path_id(p) in ids))
+			continue;
+		let e = failed(mmcli('-m', m.path, `--messaging-delete-sms=${p}`));
+		if (e)
+			err = e;
+		else
+			deleted++;
+	}
+	return err ? { error: err } : { deleted };
+};
+
+export function ussd(m, op, text) {
+	let r;
+	if (op == 'cancel')
+		r = mmcli('-m', m.path, '--3gpp-ussd-cancel');
+	else
+		r = mmcli('-m', m.path, '--timeout=90', (op == 'start' ? '--3gpp-ussd-initiate=' : '--3gpp-ussd-respond=') + text);
+	if (r.code)
+		return { error: parse.error_text(r.out) };
+
+	let st = query('-m', m.path, '--3gpp-ussd-status')?.modem?.['3gpp']?.ussd;
+	return { reply: parse.ussd_reply(r.out), status: st?.status };
+};
+
+export function call(m, a) {
+	let path, r;
+
+	if (a.op == 'dial') {
+		r = mmcli('-m', m.path, `--voice-create-call=number="${a.number}"`);
+		path = r.code ? null : parse.created(r.out, 'Call');
+		if (!path)
+			return { error: parse.error_text(r.out) };
+		r = mmcli('-o', path, '--timeout=60', '--start');
+	}
+	else {
+		for (let p in parse.paths(query('-m', m.path, '--voice-list-calls'), 'modem.voice.call'))
+			if (parse.path_id(p) == a.id)
+				path = p;
+		if (!path)
+			return { error: 'no such call' };
+		r = mmcli('-o', path, '--timeout=60',
+			a.op == 'answer' ? '--accept' : (a.op == 'hangup' ? '--hangup' : `--send-dtmf=${a.tones}`));
+	}
+
+	let info = parse.call(query('-o', path));
+	if (r.code)
+		return { error: parse.error_text(r.out) + (info?.reason ? ` (${info.reason})` : '') };
+	return info ?? {};
+};
+
+export function at_command(m, cmd) {
+	let r = at.command(m.at_port, cmd, 30);
+	r.out = replace(r.out, /\r/g, '');
+	return r.code == 137 ? { error: 'no reply after 30 s' } :
+		(r.code && !length(trim(r.out)) ? { error: 'the AT port did not reply' } : { reply: trim(r.out) });
+};

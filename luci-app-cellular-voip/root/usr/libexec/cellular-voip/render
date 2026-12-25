@@ -1,0 +1,55 @@
+#!/usr/bin/ucode
+// Writes /etc/asterisk/cellular/*.conf from /etc/config/cellular_voip.
+// Exit codes: 0 = files changed, 1 = invalid configuration, 2 = nothing to do
+'use strict';
+
+import { readfile, writefile, mkdir, chmod, rename, unlink } from 'fs';
+import { openlog, syslog, LOG_DAEMON, LOG_ERR } from 'log';
+import { load, lan_addresses } from 'cellular_voip.config';
+import { render } from 'cellular_voip.render';
+
+const DIR = '/etc/asterisk/cellular', ERROR = '/var/run/cellular-voip.error';
+
+let cfg = load(), changed = false;
+
+function put(name, text) {
+	let file = `${DIR}/${name}`;
+	if (readfile(file) === text)
+		return;
+	writefile(file + '.tmp', '');
+	chmod(file + '.tmp', 0640);
+	system([ 'chown', 'root:asterisk', file + '.tmp' ]);
+	writefile(file + '.tmp', text);
+	rename(file + '.tmp', file);
+	changed = true;
+}
+
+function include(name) {
+	let file = `/etc/asterisk/${name}`, line = `#tryinclude cellular/${name}`;
+	let text = readfile(file) ?? '';
+	if (index(split(text, '\n'), line) >= 0)
+		return;
+	writefile(file, text + (length(text) && substr(text, -1) != '\n' ? '\n' : '') + line + '\n');
+	changed = true;
+}
+
+let out = cfg.enabled ?
+	render(cfg, map(lan_addresses(cfg.lan), (a) => `${a.address}/${a.mask}`)) :
+	{ pjsip: '', extensions: '' };
+
+if (out.error) {
+	openlog('cellular-voip', 0, LOG_DAEMON);
+	syslog(LOG_ERR, 'configuration not applied: %s', out.error);
+	writefile(ERROR, out.error);
+	exit(1);
+}
+unlink(ERROR);
+
+mkdir(DIR, 0750);
+system([ 'chown', 'root:asterisk', DIR ]);
+put('pjsip.conf', out.pjsip);
+put('extensions.conf', out.extensions);
+include('pjsip.conf');
+include('extensions.conf');
+
+exit(changed ? 0 : 2);
