@@ -9,7 +9,7 @@
 		},
 		"write": {
 			"ubus": {
-				"cellular": [ "set_mode", "set_bands", "scan", "set_operator", "set_apn", "power", "sim", "esim", "sms_send", "sms_delete", "ussd", "call", "at_command" ]
+				"cellular": [ "set_mode", "set_bands", "scan", "set_operator", "set_apn", "power", "sim", "esim", "sms_send", "sms_delete", "ussd", "call", "set_imei", "at_command" ]
 			},
 			"uci": [ "cellular" ]
 		}

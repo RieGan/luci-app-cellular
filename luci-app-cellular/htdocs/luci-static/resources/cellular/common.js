@@ -44,6 +44,7 @@ var api = {
 	sms_delete: declare('sms_delete', [ 'modem', 'ids' ]),
 	ussd: declare('ussd', [ 'modem', 'op', 'text' ]),
 	call: declare('call', [ 'modem', 'op', 'id', 'number', 'tones' ]),
+	set_imei: declare('set_imei', [ 'modem', 'imei' ]),
 	at_command: declare('at_command', [ 'modem', 'cmd' ])
 };
 

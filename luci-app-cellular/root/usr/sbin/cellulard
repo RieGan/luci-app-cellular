@@ -83,7 +83,7 @@ function poll() {
 	if (poll_task)
 		return;
 	let live = time() < live_until, prev = caches;
-	let c = { ...cfg, at_busy: current?.name == 'at_command' };
+	let c = { ...cfg, at_busy: current?.name in [ 'at_command', 'set_imei' ] };
 	poll_started = time();
 	poll_task = uloop.task(() => mm.snapshot(prev, c, live), poll_done);
 	if (!poll_task)
@@ -384,6 +384,14 @@ const methods = {
 				return start('call', () => mm.call(m, a), a.op == 'hangup');
 			});
 		}
+	},
+
+	set_imei: {
+		args: { modem: '', imei: '' },
+		call: (req) => with_modem(req, 'at', (m, a) => {
+			let e = validate.imei(a.imei) ?? (a.imei == m.imei ? 'the modem already has this IMEI' : null);
+			return e ? { error: e } : start('set_imei', () => mm.set_imei(m, a.imei, cfg.rollback));
+		})
 	},
 
 	at_command: {

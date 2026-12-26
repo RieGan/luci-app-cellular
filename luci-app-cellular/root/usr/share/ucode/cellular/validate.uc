@@ -67,6 +67,20 @@ export function iccid(v) {
 	return re(v, /^[0-9]{18,20}$/) ? null : 'invalid profile';
 };
 
+// The last digit is a check digit (Luhn), which catches most typing errors
+export function imei(v) {
+	if (!re(v, /^[0-9]{15}$/))
+		return 'IMEI must be 15 digits';
+	let sum = 0;
+	for (let i = 0; i < 15; i++) {
+		let d = ord(v, i) - 48;
+		if (i % 2)
+			d = d > 4 ? 2 * d - 9 : 2 * d;
+		sum += d;
+	}
+	return sum % 10 ? 'wrong check digit: this is not a valid IMEI' : null;
+};
+
 export function profile_name(v) {
 	return length(str(v) ?? '') <= 64 && re(v, /^[^[:cntrl:]]*$/) ? null : 'the name must have at most 64 characters';
 };

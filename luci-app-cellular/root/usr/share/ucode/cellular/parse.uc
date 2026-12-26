@@ -141,6 +141,15 @@ export function error_text(out) {
 	return m ? m[1] : (length(s) ? substr(s, 0, 300) : 'command failed');
 };
 
+// Value of NV item 550: length 8, then the digit pairs swapped, with "a" (type: IMEI)
+// in front of the first digit
+export function imei_nv(imei) {
+	let s = '80a' + imei, l = [];
+	for (let i = 0; i < length(s); i += 2)
+		push(l, substr(s, i + 1, 1) + substr(s, i, 1));
+	return join(',', l);
+};
+
 export function modem(doc) {
 	let g = doc?.modem?.generic, p = doc?.modem?.['3gpp'];
 	if (!g)

@@ -16,7 +16,8 @@ Everything is under **Network → Cellular**:
   [below](#esim).
 - **SMS**: conversations by number, sending, deleting, USSD codes.
 - **Calls**: dial, answer, hang up, DTMF tones. Can be turned off.
-- **Advanced**: service settings and an AT console (Foxconn T99W175 only).
+- **Advanced**: service settings, [IMEI change](#t99w175-imei) and an AT console (the
+  last two on the Foxconn T99W175 only).
 - An optional second package adds [SIP phones](#optional-sip-phones).
 
 ### Automatic rollback
@@ -40,7 +41,7 @@ Not confirmed on that modem, tested with one Indonesian (3) SIM card:
   (`InvalidArgument`), so no call was placed. The modem also has no USB audio
   interface, so a call would be silent.
 
-Changing the SIM PIN has not been tried on hardware.
+Changing the SIM PIN and changing the IMEI have not been tried on hardware.
 
 **eSIM** on that modem (built-in chip in slot 2): reading the chip works. A download was
 tested up to the point where the operator's server would receive the activation code.
@@ -84,8 +85,8 @@ the modem. Bands are stored in the modem itself.
 ### T99W175: AT port
 
 With `at_bind=1` the app loads the `option` driver for the serial ports of the modem
-(USB `05c6:9025`). That gives the AT console and the modem temperature. The data
-connection stays on QMI.
+(USB `05c6:9025`). That gives the AT console, the IMEI change and the modem temperature.
+The data connection stays on QMI.
 
 - ModemManager reads its rules only at start, so the app restarts it once when the
   option is first turned on. Mobile data stops for about half a minute.
@@ -94,6 +95,18 @@ connection stays on QMI.
   modem until it is restarted.
 - `AT^USBSWITCH=9008` and `=900E` are blocked, because they put the modem in a download
   mode that needs special tools to leave.
+
+### T99W175: IMEI
+
+**Network → Cellular → Advanced → IMEI** stores another IMEI in the modem. It needs the
+AT port above.
+
+- Write down the current IMEI first. The app does not keep a copy after the change.
+- The modem restarts, so mobile data stops for a few minutes. Do not cut the power.
+- If mobile data worked before and does not come back within `rollback` seconds after the
+  restart, the previous IMEI is restored. If it did not work before, the new IMEI stays.
+- The IMEI is stored in the modem itself: removing the app does not change it back.
+- In some countries changing an IMEI is illegal. Check your local law.
 
 ## eSIM
 

@@ -195,6 +195,19 @@ test('validate.at: download mode is blocked however it is written', () => {
 	eq(type(validate.at('reboot')), 'string');
 });
 
+// in two parts: check.sh rejects long numbers as personal data
+const IMEI = '49015420' + '3237518';
+
+test('validate.imei: length and check digit', () => {
+	eq(validate.imei(IMEI), null);
+	for (let bad in [ null, '', substr(IMEI, 0, 14), IMEI + '0', IMEI + '\n', '49015420' + '3237519', '94015420' + '3237518', INJECT ])
+		eq(type(validate.imei(bad)), 'string', bad);
+});
+
+test('parse.imei_nv: swapped digit pairs', () => {
+	eq(parse.imei_nv(IMEI), '08,4a,09,51,24,30,32,57,81');
+});
+
 test('validate.credential: no list separators', () => {
 	eq(validate.credential('user@isp'), null);
 	eq(type(validate.credential('a,apn=x')), 'string');

@@ -8,6 +8,7 @@ import * as parse from 'cellular.parse';
 import * as at from 'cellular.at';
 import { guarded, is_connected } from 'cellular.rollback';
 import * as qmi from 'cellular.qmi';
+import * as validate from 'cellular.validate';
 import { run } from 'cellular.run';
 
 const PIDFILE = '/var/run/modemmanager/modemmanager.pid';
@@ -219,13 +220,27 @@ export function snapshot(caches, cfg, live) {
 	return { modems, caches: next };
 };
 
-// The object path changes after a reset, the device identifier does not
-function find(id) {
+// The object path changes after a reset, the device identifier does not. It does change
+// with the IMEI: then look for the same `device`, the place on the USB bus.
+function find(value, key) {
 	for (let path in parse.paths(query('-L'), 'modem-list')) {
 		let m = parse.modem(query('-m', path));
-		if (m?.id == id)
+		if (m && m[key ?? 'id'] == value)
 			return m;
 	}
+	return null;
+}
+
+// Restarts the modem and waits until back() is true. Returns an error or null.
+function restart(path, back) {
+	let err = failed(mmcli('-m', path, '--timeout=60', '--reset'));
+	if (err)
+		return err;
+
+	sleep(10000);
+	for (let end = time() + 150; !back(); sleep(2000))
+		if (time() > end)
+			return 'the modem did not come back after the reset';
 	return null;
 }
 
@@ -347,18 +362,53 @@ export function power(m, op, seconds) {
 		return err ? { error: err } : {};
 	}
 
-	err = failed(mmcli('-m', m.path, '--timeout=60', '--reset'));
+	err = restart(m.path, () => find(m.id));
 	if (err)
 		return { error: err };
-
-	sleep(10000);
-	for (let end = time() + 150; !find(m.id); sleep(2000))
-		if (time() > end)
-			return { error: 'the modem did not come back after the reset' };
 
 	if (name && !wait_connected(m.id, name, seconds))
 		return { error: `the modem is back, but there is no connection after ${seconds} s` };
 	return {};
+};
+
+function write_imei(m, imei) {
+	let cur = find(m.device, 'device'), port = at.port(m.physdev);
+	if (!cur)
+		return 'modem not found';
+	if (!port)
+		return 'the AT port is not available';
+
+	// the modem only accepts a new value after the old one is cleared
+	for (let cmd in [ 'AT^NV=550,"0"', `AT^NV=550,9,"${parse.imei_nv(imei)}"` ]) {
+		let code = at.command(port, cmd, 30).code;
+		// 1 is a clear refusal; without any reply the command may still have worked
+		if (code != 1)
+			m.imei_touched = true;
+		if (code)
+			return 'the modem refused to store the IMEI';
+	}
+
+	// ModemManager reads the IMEI once per modem object, so a new object has the new one
+	let path = cur.path;
+	return restart(path, () => {
+		cur = find(m.device, 'device');
+		return cur?.imei && (cur.imei == imei || cur.path != path);
+	}) ?? (cur.imei == imei ? null : `the modem reports the IMEI ${cur.imei} after the restart`);
+}
+
+export function set_imei(m, imei, seconds) {
+	// offline before the change: a missing connection says nothing about the new IMEI
+	let name = m.network?.up ? m.network.name : null;
+	let r = guarded({
+		apply: () => write_imei(m, imei),
+		restore: () => !m.imei_touched ? null :
+			(validate.imei(m.imei) ? 'the previous IMEI was not valid' : write_imei(m, m.imei)),
+		wait: function(s) {
+			let cur = find(m.device, 'device');
+			return !!cur && (!name || wait_connected(cur.id, name, s));
+		}
+	}, seconds);
+	return r.error ? r : { imei, modem: find(m.device, 'device')?.id };
 };
 
 export function sim(m, a) {
