@@ -295,6 +295,12 @@ test('esim: slots from qmicli', () => {
 	eq(qmi.device([ 'cdc-wdm0 (mbim)' ]), null);
 });
 
+test('parse.match_whole: every line counts', () => {
+	eq(parse.match_whole('ab', /^a(b)$/), [ 'ab', 'b' ]);
+	for (let bad in [ "ab\nx", "x\nab", "ab\n" ])
+		eq(parse.match_whole(bad, /^a(b)$/), null, bad);
+});
+
 test('esim: activation codes', () => {
 	eq(parse.activation_code('LPA:1$smdp.example.com$AB-12'), { server: 'smdp.example.com', id: 'AB-12', confirm: false });
 	eq(parse.activation_code(' lpa:1$smdp.example.com$ '), { server: 'smdp.example.com', id: '', confirm: false });

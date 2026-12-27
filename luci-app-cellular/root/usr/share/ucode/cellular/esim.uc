@@ -113,7 +113,7 @@ function session(m, report, seconds) {
 // GSMA, which are not in the system's CA list.
 function fetch(req) {
 	let body = `${DIR}/esim.tx`, reply = `${DIR}/esim.rx`;
-	if (!match(req.url, /^https:\/\/[A-Za-z0-9.-]+(:[0-9]+)?\/gsma\/rsp2\/[A-Za-z0-9\/]+$/))
+	if (!parse.match_whole(req.url ?? '', /^https:\/\/[A-Za-z0-9.-]+(:[0-9]+)?\/gsma\/rsp2\/[A-Za-z0-9\/]+$/))
 		return null;
 	unlink(reply);
 	writefile(body, hexdec(req.tx ?? ''));

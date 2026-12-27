@@ -300,8 +300,14 @@ export function esim_profile(p) {
 	};
 };
 
+// match() for checking a whole value. In the ucode of OpenWrt 25.12.7, ^ and $ also
+// match at line breaks, so a good line would hide a bad one.
+export function match_whole(s, r) {
+	return index(s, '\n') < 0 ? match(s, r) : null;
+};
+
 // "LPA:1$server$matching id$oid$1", as in the QR code of an operator
 export function activation_code(s) {
-	let m = match(trim(s ?? ''), /^([Ll][Pp][Aa]:)?1\$([A-Za-z0-9.-]{1,253})\$([A-Za-z0-9-]{0,255})(\$[0-9.]*(\$(1?))?)?$/);
+	let m = match_whole(trim(s ?? ''), /^([Ll][Pp][Aa]:)?1\$([A-Za-z0-9.-]{1,253})\$([A-Za-z0-9-]{0,255})(\$[0-9.]*(\$(1?))?)?$/);
 	return m ? { server: m[2], id: m[3], confirm: m[6] == '1' } : null;
 };
