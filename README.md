@@ -85,7 +85,8 @@ the modem. Bands are stored in the modem itself.
 ### T99W175: AT port
 
 With `at_bind=1` the app loads the `option` driver for the serial ports of the modem
-(USB `05c6:9025`). That gives the AT console, the IMEI change and the modem temperature.
+(USB `05c6:9025`). That gives the AT console, the IMEI change, the modem temperature and
+the 5G cell of an NSA connection in the cell list.
 The data connection stays on QMI.
 
 - ModemManager reads its rules only at start, so the app restarts it once when the

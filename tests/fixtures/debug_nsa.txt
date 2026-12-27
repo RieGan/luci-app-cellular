@@ -1,0 +1,21 @@
+AT^DEBUG?
+
+RAT:LTE+NR
+mcc:001,mnc:01
+lte_cell_id:1
+lte_tac:1
+lte_tx_pwr:19.0dBm
+lte_ant_rsrp:rx_diversity:3 (-94.5dBm,-109.0dBm,NA,NA)
+pcell: lte_band:3 lte_band_width:10.0MHz
+channel:1475 pci:491
+lte_rsrp:-95.1dBm,rsrq:-14.7dB
+lte_rssi:-61.5dBm,lte_snr:4.0dB
+
+nr_band:n41
+nr_band_width:60.0MHz
+nr_channel:531870
+nr_pci:778
+nr_rsrp:-90dBm rx_diversity: 15 (-90.4dBm,-89.4dBm,-88.6dBm,-107.7dBm)
+nr_rsrq:-11dB
+nr_snr:17.0dB
+

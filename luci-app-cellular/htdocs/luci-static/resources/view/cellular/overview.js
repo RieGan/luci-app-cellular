@@ -77,8 +77,10 @@ return view.extend({
 	},
 
 	renderCells: function(m) {
+		// cells in use first: the serving cell, then the 5G cell added to it
+		var rank = function(c) { return c.serving ? 2 : c.nsa ? 1 : 0; };
 		var cells = (m.cells || []).slice().sort(function(a, b) {
-			return (b.serving ? 1 : 0) - (a.serving ? 1 : 0) || (b.rsrp || -999) - (a.rsrp || -999);
+			return rank(b) - rank(a) || (b.rsrp || -999) - (a.rsrp || -999);
 		});
 		if (!cells.length)
 			return E('p', {}, _('The modem reports no cells.'));
@@ -86,8 +88,8 @@ return view.extend({
 		return cellular.wide([ header(titles) ].concat(cells.map(function(c) {
 			var chan = c.earfcn != null ? c.earfcn : c.nrarfcn != null ? c.nrarfcn : c.uarfcn != null ? c.uarfcn : c.arfcn;
 			return dataRow(titles, [
-				cellular.tech(c.type) + (c.serving ? ' (' + _('serving') + ')' : ''),
-				c.band ? 'B' + c.band : '—',
+				cellular.tech(c.type) + (c.serving ? ' (' + _('serving') + ')' : c.nsa ? ' (NSA)' : ''),
+				c.band ? (c.type == '5gnr' ? 'n' : 'B') + c.band : '—',
 				cellular.dash(chan),
 				c.physical_ci ? String(parseInt(c.physical_ci, 16)) : '—',
 				cellular.dash(c.ci),

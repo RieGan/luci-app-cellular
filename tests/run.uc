@@ -120,6 +120,17 @@ test('parse.scan', () => {
 	eq(parse.scan(null), []);
 });
 
+test('parse.nsa_cell: real T99W175 reply', () => {
+	let text = fixture('debug_nsa.txt');
+	let want = { type: '5gnr', nsa: true, serving: false, band: 41, nrarfcn: 531870, physical_ci: '30A', rsrp: -90, rsrq: -11 };
+	eq(parse.nsa_cell(text), want);
+	eq(parse.nsa_cell(replace(text, /\n/g, '\r\n')), want);
+	eq(parse.nsa_cell(replace(text, 'RAT:LTE+NR', 'RAT:LTE')), null);
+	eq(parse.nsa_cell(replace(text, 'nr_channel:531870', 'nr_channel:NA')), null);
+	eq(parse.nsa_cell('No response from modem.\n'), null);
+	eq(parse.nsa_cell(null), null);
+});
+
 test('parse.temps: real T99W175 reply', () => {
 	eq(parse.temps(fixture('temp.txt')), [ { name: 'PA', value: 58 }, { name: 'Skin Sensor', value: 58 }, { name: 'TSENS', value: 62 } ]);
 	eq(parse.temps('No response from modem.\n'), []);

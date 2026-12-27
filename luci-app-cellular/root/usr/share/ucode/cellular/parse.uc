@@ -269,6 +269,25 @@ export function temps(text) {
 	return r;
 };
 
+// AT^DEBUG? reply: the 5G cell of an NSA connection, in the form of cell(). null without one.
+export function nsa_cell(text) {
+	let v = {};
+	for (let line in split(text ?? '', '\n')) {
+		let m = match(trim(line), /^(RAT|nr_[a-z_]+): *n?([A-Z+]+|-?[0-9]+(\.[0-9]+)?)/);
+		if (m)
+			v[m[1]] = m[2];
+	}
+	let chan = num(v.nr_channel), pci = num(v.nr_pci);
+	if (v.RAT != 'LTE+NR' || chan == null || pci == null)
+		return null;
+	return {
+		type: '5gnr', nsa: true, serving: false, band: num(v.nr_band), nrarfcn: chan,
+		// hexadecimal, as mmcli prints it
+		physical_ci: sprintf('%X', pci),
+		rsrp: num(v.nr_rsrp), rsrq: num(v.nr_rsrq)
+	};
+};
+
 // qmicli --uim-get-slot-status
 export function qmi_slots(out) {
 	let l = [], cur;

@@ -192,6 +192,16 @@ function read_modem(path, cache, cfg, live, mm_pid) {
 			let t = parse.temps(at.command(m.at_port, 'AT^TEMP?', 5).out);
 			cache.temperature = length(t) ? { max: max(...map(t, (x) => x.value)), list: t } : null;
 		}
+		// ModemManager lists only the LTE cells of an NSA connection
+		if (m.at_port && '5gnr' in m.access_tech && !length(filter(cache.cells, (c) => c.type == '5gnr'))) {
+			if (!cfg.at_busy)
+				cache.nsa_cell = parse.nsa_cell(at.command(m.at_port, 'AT^DEBUG?', 5).out);
+			if (cache.nsa_cell)
+				push(cache.cells, cache.nsa_cell);
+		}
+		else {
+			cache.nsa_cell = null;
+		}
 	}
 	m.cells = cache.cells ?? [];
 	m.location = cache.location;
