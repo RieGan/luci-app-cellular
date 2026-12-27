@@ -2,6 +2,7 @@
 # Static checks and unit tests. Run from anywhere.
 # UCODE: command that runs ucode with this repository mounted at /w (default: the
 # OpenWrt rootfs image through podman or docker).
+# OPENWRT: version of that image (default: 25.12.0).
 set -eu
 
 cd "$(dirname "$0")/.."
@@ -13,7 +14,7 @@ else
 	ENGINE=docker
 fi
 if [ -z "${UCODE:-}" ]; then
-	UCODE="$ENGINE run --rm -v $PWD:/w:Z -w /w docker.io/openwrt/rootfs:x86_64-25.12.0 ucode"
+	UCODE="$ENGINE run --rm -v $PWD:/w:Z -w /w docker.io/openwrt/rootfs:x86_64-${OPENWRT:-25.12.0} ucode"
 fi
 LIBS="-L /w/luci-app-cellular/root/usr/share/ucode -L /w/luci-app-cellular-voip/root/usr/share/ucode"
 
