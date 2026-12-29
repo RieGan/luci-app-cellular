@@ -5,7 +5,7 @@ set -eu
 
 cd "$(dirname "$0")/.."
 ROOT=$PWD
-IMAGE=docker.io/openwrt/sdk:aarch64_generic-25.12.0
+IMAGE=docker.io/openwrt/sdk:aarch64_generic-25.12.7
 PKGS=${PKGS:-luci-app-cellular luci-app-cellular-voip}
 
 rm -rf dist
