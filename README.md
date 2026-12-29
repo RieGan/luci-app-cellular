@@ -16,6 +16,8 @@ Everything is under **Network → Cellular**:
   [below](#esim).
 - **SMS**: conversations by number, sending, deleting, USSD codes.
 - **Calls**: dial, answer, hang up, DTMF tones. Can be turned off.
+- **Tests**: [speed test](#speed-test) with ping under load and a history, and an
+  [antenna check](#antenna-check) (T99W175 only).
 - **Advanced**: service settings, [IMEI change](#t99w175-imei) and an AT console (the
   last two on the Foxconn T99W175 only).
 - An optional second package adds [SIP phones](#optional-sip-phones).
@@ -64,7 +66,7 @@ ssh root@192.168.1.1 'apk update && apk add --allow-untrusted /tmp/luci-app-cell
 
 `--allow-untrusted` is needed because the package is not signed by OpenWrt. It works on
 every architecture and also installs `modemmanager`, `luci-proto-modemmanager`,
-`sms-tool`, `qmi-utils` and `kmod-usb-serial-option`.
+`sms-tool`, `qmi-utils`, `ucode-mod-socket` and `kmod-usb-serial-option`.
 
 ## Configuration
 
@@ -78,6 +80,7 @@ every architecture and also installs `modemmanager`, `luci-proto-modemmanager`,
 | `at_bind` | `0` | Enable the AT port of the T99W175, see below |
 | `sms_log` | `1` | Log the sender of each new SMS (never the text) |
 | `calls` | `auto` | `auto`: SIM calls when the modem supports them; `off`: never |
+| `speedtest_server` | | `host:port` of an Ookla server; empty picks the nearest one |
 
 Mode, operator and APN are stored in `/etc/config/network`, in the interface that uses
 the modem. Bands are stored in the modem itself.
@@ -85,8 +88,8 @@ the modem. Bands are stored in the modem itself.
 ### T99W175: AT port
 
 With `at_bind=1` the app loads the `option` driver for the serial ports of the modem
-(USB `05c6:9025`). That gives the AT console, the IMEI change, the modem temperature and
-the 5G cell of an NSA connection in the cell list.
+(USB `05c6:9025`). That gives the AT console, the IMEI change, the modem temperature, the
+antenna check and the 5G cell of an NSA connection in the cell list.
 The data connection stays on QMI.
 
 - ModemManager reads its rules only at start, so the app restarts it once when the
@@ -108,6 +111,23 @@ AT port above.
   restart, the previous IMEI is restored. If it did not work before, the new IMEI stays.
 - The IMEI is stored in the modem itself: removing the app does not change it back.
 - In some countries changing an IMEI is illegal. Check your local law.
+
+## Speed test
+
+**Network → Cellular → Tests** measures download, upload and ping, both idle and while
+the link is busy. It always runs over the modem, also when another link is the default
+route. It takes about 30 seconds and up to about 400 MB of mobile data.
+
+The last 50 results are kept in `/etc/cellular/`, also after a firmware upgrade. The
+servers come from speedtest.net and belong to Ookla and its partners, which see the
+public IP address of the modem.
+
+## Antenna check
+
+On the T99W175 with the AT port on, the same page shows the signal strength of every
+antenna path, averaged over up to 6 readings. A path 12 dB or more below the others is
+marked: its plug or cable may be loose. Save a reading before you move an antenna to see
+the difference afterwards.
 
 ## eSIM
 

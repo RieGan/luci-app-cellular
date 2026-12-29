@@ -13,15 +13,8 @@ return view.extend({
 		return Promise.all([ cellular.status(false), uci.load('cellular') ]);
 	},
 
-	// Why the modem has no AT port, or null when it has one
 	noAt: function(st, m) {
-		if (!m)
-			return cellular.noModem(st);
-		if (m.caps.at)
-			return null;
-		return E('p', {}, m.at_supported ?
-			(st.at_bind ? _('The AT port is not ready yet. This takes up to a minute after turning it on.') : _('Turn on "AT port" above to use this on your modem.')) :
-			_('Only available on the Foxconn T99W175 / Dell DW5930e connected over USB.'));
+		return cellular.noAt(st, m, _('Turn on "AT port" above to use this on your modem.'));
 	},
 
 	renderImei: function(st) {

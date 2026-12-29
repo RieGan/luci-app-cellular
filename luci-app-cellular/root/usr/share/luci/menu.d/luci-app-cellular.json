@@ -51,6 +51,14 @@
 			"path": "cellular/calls"
 		}
 	},
+	"admin/network/cellular/tests": {
+		"title": "Tests",
+		"order": 50,
+		"action": {
+			"type": "view",
+			"path": "cellular/tests"
+		}
+	},
 	"admin/network/cellular/advanced": {
 		"title": "Advanced",
 		"order": 60,

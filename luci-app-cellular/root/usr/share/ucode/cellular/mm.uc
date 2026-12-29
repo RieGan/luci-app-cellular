@@ -188,14 +188,20 @@ function read_modem(path, cache, cfg, live, mm_pid) {
 		cache.cells = filter(map(query('-m', path, '--get-cell-info')?.modem?.generic?.['cell-info'] ?? [], parse.cell), (c) => !!c);
 		if (m.caps.location)
 			cache.location = query('-m', path, '--location-get')?.modem?.location;
+		let debug = null;
 		if (m.at_port && !cfg.at_busy) {
 			let t = parse.temps(at.command(m.at_port, 'AT^TEMP?', 5).out);
 			cache.temperature = length(t) ? { max: max(...map(t, (x) => x.value)), list: t } : null;
+
+			debug = at.command(m.at_port, 'AT^DEBUG?', 5).out;
+			let a = parse.antennas(debug);
+			if (a)
+				cache.antenna_log = [ ...slice(cache.antenna_log ?? [], -5), { time: time(), ...a } ];
 		}
 		// ModemManager lists only the LTE cells of an NSA connection
 		if (m.at_port && '5gnr' in m.access_tech && !length(filter(cache.cells, (c) => c.type == '5gnr'))) {
-			if (!cfg.at_busy)
-				cache.nsa_cell = parse.nsa_cell(at.command(m.at_port, 'AT^DEBUG?', 5).out);
+			if (debug != null)
+				cache.nsa_cell = parse.nsa_cell(debug);
 			if (cache.nsa_cell)
 				push(cache.cells, cache.nsa_cell);
 		}
@@ -206,6 +212,10 @@ function read_modem(path, cache, cfg, live, mm_pid) {
 	m.cells = cache.cells ?? [];
 	m.location = cache.location;
 	m.temperature = cache.temperature;
+	cache.antenna_log = filter(cache.antenna_log ?? [], (e) => time() - e.time <= 40);
+	let antennas = parse.antenna_summary(cache.antenna_log);
+	if (antennas)
+		m.antennas = antennas;
 
 	return m;
 }

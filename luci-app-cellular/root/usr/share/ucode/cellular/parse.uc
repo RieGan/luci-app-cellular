@@ -330,3 +330,77 @@ export function activation_code(s) {
 	let m = match_whole(trim(s ?? ''), /^([Ll][Pp][Aa]:)?1\$([A-Za-z0-9.-]{1,253})\$([A-Za-z0-9-]{0,255})(\$[0-9.]*(\$(1?))?)?$/);
 	return m ? { server: m[2], id: m[3], confirm: m[6] == '1' } : null;
 };
+
+// "host:port" of a speed test server
+export function server(s) {
+	return type(s) == 'string' && !!match_whole(s, /^[A-Za-z0-9.-]+:[0-9]+$/);
+};
+
+// Server list of speedtest.net
+export function servers(text) {
+	let l = decode(text);
+	return type(l) == 'array' ? filter(map(l, (x) => x?.host), server) : [];
+};
+
+// "(-94.5dBm,-109.0dBm,NA,NA)" -> [ -94.5, -109 ]
+function path_values(s) {
+	let l = map(split(s, ','), (x) => num(match(trim(x), /^-?[0-9]+(\.[0-9]+)?/)?.[0]));
+	while (length(l) && l[-1] == null)
+		pop(l);
+	return l;
+}
+
+// AT^DEBUG? reply: signal strength per antenna path. null without one.
+export function antennas(text) {
+	let v = {};
+	// carrier aggregation adds more LTE cells after the main one, so the first match counts
+	let take = (key, line, r) => { v[key] ??= match(line, r)?.[1]; };
+	for (let line in split(text ?? '', '\n')) {
+		line = trim(line);
+		take('lte', line, /^lte_ant_rsrp: *rx_diversity: *[0-9]+ *\(([^)]*)\)/);
+		take('nr', line, /^nr_rsrp:.*rx_diversity: *[0-9]+ *\(([^)]*)\)/);
+		take('lte_pci', line, /^channel: *[0-9]+ +pci: *([0-9]+)/);
+		take('nr_pci', line, /^nr_pci: *([0-9]+)/);
+		take('lte_snr', line, /lte_snr: *(-?[0-9]+(\.[0-9]+)?)/);
+		take('nr_snr', line, /^nr_snr: *(-?[0-9]+(\.[0-9]+)?)/);
+	}
+	let lte = path_values(v.lte ?? ''), nr = path_values(v.nr ?? '');
+	return length(lte) || length(nr) ? {
+		lte, nr, lte_pci: num(v.lte_pci), nr_pci: num(v.nr_pci), lte_snr: num(v.lte_snr), nr_snr: num(v.nr_snr)
+	} : null;
+};
+
+function median(l) {
+	l = sort([ ...l ], (a, b) => a - b);
+	let n = length(l), i = int(n / 2);
+	return n % 2 ? l[i] : (l[i - 1] + l[i]) / 2.0;
+}
+
+// Indexes of paths far below the others, which points to a loose or broken antenna
+export function weak_paths(list) {
+	let weak = [];
+	for (let i, v in list) {
+		let others = filter(list, (x, k) => k != i && x != null);
+		if (v != null && length(others) && median(others) - v >= 12)
+			push(weak, i);
+	}
+	return weak;
+};
+
+// log: antennas() replies, newest last. The strength jumps by several dB between
+// readings, so weak paths are judged by the average.
+export function antenna_summary(log) {
+	if (!length(log))
+		return null;
+	let avg = {};
+	for (let tech in [ 'lte', 'nr' ]) {
+		avg[tech] = [];
+		for (let i = 0; i < max(...map(log, (e) => length(e[tech]))); i++) {
+			let l = filter(map(log, (e) => e[tech][i]), (x) => x != null), sum = 0.0;
+			for (let x in l)
+				sum += x;
+			push(avg[tech], length(l) ? sum / length(l) : null);
+		}
+	}
+	return { now: log[-1], avg, count: length(log), weak_lte: weak_paths(avg.lte), weak_nr: weak_paths(avg.nr) };
+};

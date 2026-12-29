@@ -45,7 +45,11 @@ var api = {
 	ussd: declare('ussd', [ 'modem', 'op', 'text' ]),
 	call: declare('call', [ 'modem', 'op', 'id', 'number', 'tones' ]),
 	set_imei: declare('set_imei', [ 'modem', 'imei' ]),
-	at_command: declare('at_command', [ 'modem', 'cmd' ])
+	at_command: declare('at_command', [ 'modem', 'cmd' ]),
+	speedtest: declare('speedtest', [ 'modem' ]),
+	speed_history: declare('speed_history', []),
+	antenna_save: declare('antenna_save', [ 'modem' ]),
+	antenna_saved: declare('antenna_saved', [])
 };
 
 function delay(ms) {
@@ -130,6 +134,17 @@ return baseclass.extend({
 		return E('div', { 'class': 'alert-message warning' }, E('p', {}, text));
 	},
 
+	// Why the modem has no AT port, or null when it has one. hint: where to turn it on
+	noAt: function(st, m, hint) {
+		if (!m)
+			return this.noModem(st);
+		if (m.caps.at)
+			return null;
+		return E('p', {}, m.at_supported ?
+			(st.at_bind ? _('The AT port is not ready yet. This takes up to a minute after turning it on.') : hint) :
+			_('Only available on the Foxconn T99W175 / Dell DW5930e connected over USB.'));
+	},
+
 	// Runs a method that replies { job } or { error }; shows progress and the outcome
 	run: function(promise, title, note, quiet) {
 		var step = E('p', { 'class': 'spinning' }, _('Please wait…'));
@@ -195,6 +210,16 @@ return baseclass.extend({
 	// Wide tables scroll in their own box on a phone, not the whole page
 	wide: function(rows) {
 		return E('div', { 'style': 'overflow-x:auto' }, E('table', { 'class': 'table' }, rows));
+	},
+
+	header: function(cells) {
+		return E('tr', { 'class': 'tr table-titles' }, cells.map(function(c) { return E('th', { 'class': 'th left' }, c); }));
+	},
+
+	dataRow: function(titles, cells) {
+		return E('tr', { 'class': 'tr' }, cells.map(function(c, i) {
+			return E('td', { 'class': 'td left', 'data-title': titles[i] }, c);
+		}));
 	},
 
 	section: function(title, body) {

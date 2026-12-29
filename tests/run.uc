@@ -131,6 +131,40 @@ test('parse.nsa_cell: real T99W175 reply', () => {
 	eq(parse.nsa_cell(null), null);
 });
 
+test('parse.antennas: real T99W175 reply', () => {
+	let text = fixture('debug_nsa.txt');
+	let want = { lte: [ -94.5, -109.0 ], nr: [ -90.4, -89.4, -88.6, -107.7 ], lte_pci: 491, nr_pci: 778, lte_snr: 4.0, nr_snr: 17.0 };
+	eq(parse.antennas(text), want);
+	eq(parse.antennas(replace(text, /\n/g, '\r\n')), want);
+	eq(parse.antennas(text + 'lte_ant_rsrp:rx_diversity:3 (-70.0dBm,-71.0dBm,NA,NA)\nchannel:1 pci:2\nlte_rssi:-1dBm,lte_snr:1.0dB\n'), want, 'carrier aggregation');
+	eq(parse.antennas(split(text, 'nr_band:')[0]), { ...want, nr: [], nr_pci: null, nr_snr: null }, 'LTE only');
+	eq(parse.antennas(replace(text, '-109.0dBm,NA', 'NA,-80.0dBm')).lte, [ -94.5, null, -80.0 ], 'gap');
+	eq(parse.antennas('No response from modem.\n'), null);
+	eq(parse.antennas(null), null);
+});
+
+test('parse.weak_paths', () => {
+	eq(parse.weak_paths([ -96, -92, -112.5, -90 ]), [ 2 ]);
+	eq(parse.weak_paths([ -91, -95, -99.5, -82 ]), []);
+	eq(parse.weak_paths([ -94.5, -109 ]), [ 1 ]);
+	eq(parse.weak_paths([ -90, null, -110 ]), [ 2 ]);
+	eq(parse.weak_paths([ -110 ]), []);
+	eq(parse.weak_paths([]), []);
+});
+
+test('parse.antenna_summary: averages skip missing values', () => {
+	eq(parse.antenna_summary([]), null);
+	let s = parse.antenna_summary([ { lte: [ -90, null ], nr: [] }, { lte: [ -94, -120, -91 ], nr: [] } ]);
+	eq([ s.avg, s.count, s.weak_lte, s.weak_nr ], [ { lte: [ -92.0, -120.0, -91.0 ], nr: [] }, 2, [ 1 ], [] ]);
+});
+
+test('parse.servers: only plain host:port', () => {
+	eq(parse.servers('[{"host":"a.example.com:8080","id":"1"},{"host":"b;reboot:8080"},{"host":"c.example.com"},{"id":"2"},7]'), [ 'a.example.com:8080' ]);
+	eq(parse.servers('{"host":"a.example.com:8080"}'), []);
+	eq(parse.servers('<html>'), []);
+	eq(parse.server("a.example.com:8080\nx"), false);
+});
+
 test('parse.temps: real T99W175 reply', () => {
 	eq(parse.temps(fixture('temp.txt')), [ { name: 'PA', value: 58 }, { name: 'Skin Sensor', value: 58 }, { name: 'TSENS', value: 62 } ]);
 	eq(parse.temps('No response from modem.\n'), []);

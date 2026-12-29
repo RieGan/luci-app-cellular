@@ -13,6 +13,8 @@ import * as esim from 'cellular.esim';
 import * as parse from 'cellular.parse';
 import * as validate from 'cellular.validate';
 import * as jobtable from 'cellular.jobs';
+import * as speedtest from 'cellular.speedtest';
+import * as store from 'cellular.store';
 
 const LIVE_SECONDS = 30, LIVE_INTERVAL = 5, CALL_INTERVAL = 2;
 
@@ -24,7 +26,8 @@ const cfg = {
 	rollback: validate.clamp(opt('rollback'), 30, 300, 90),
 	at_bind: opt('at_bind', '0') == '1',
 	sms_log: opt('sms_log', '1') == '1',
-	calls: opt('calls', 'auto') != 'off'
+	calls: opt('calls', 'auto') != 'off',
+	speedtest_server: opt('speedtest_server', '')
 };
 
 let jobs = jobtable.create();
@@ -400,6 +403,38 @@ const methods = {
 			let e = validate.at(a.cmd);
 			return e ? { error: e } : start('at_command', () => mm.at_command(m, a.cmd));
 		})
+	},
+
+	speedtest: {
+		args: { modem: '' },
+		call: (req) => with_modem(req, 'network', (m) => {
+			if (!m.network.up || !m.network.device)
+				return { error: 'the modem is not connected' };
+			return start('speedtest', (progress) => speedtest.run_test(m, cfg.speedtest_server, progress));
+		})
+	},
+
+	speed_history: {
+		args: {},
+		call: () => ({ tests: speedtest.history() })
+	},
+
+	antenna_save: {
+		args: { modem: '' },
+		call: (req) => with_modem(req, null, (m) => {
+			if (!m.antennas)
+				return { error: 'no antenna reading yet' };
+			let saved = { time: time(), lte_pci: m.antennas.now.lte_pci, nr_pci: m.antennas.now.nr_pci, ...m.antennas.avg };
+			return store.save('antenna', saved) ? { saved } : { error: 'cannot write to /etc/cellular' };
+		})
+	},
+
+	antenna_saved: {
+		args: {},
+		call: function() {
+			let saved = store.load('antenna');
+			return type(saved) == 'object' ? { saved } : {};
+		}
 	}
 };
 

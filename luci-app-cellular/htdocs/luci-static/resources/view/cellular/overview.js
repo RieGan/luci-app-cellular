@@ -41,15 +41,7 @@ function bars(quality) {
 	}));
 }
 
-function header(cells) {
-	return E('tr', { 'class': 'tr table-titles' }, cells.map(function(c) { return E('th', { 'class': 'th left' }, c); }));
-}
-
-function dataRow(titles, cells) {
-	return E('tr', { 'class': 'tr' }, cells.map(function(c, i) {
-		return E('td', { 'class': 'td left', 'data-title': titles[i] }, c);
-	}));
-}
+var header = cellular.header, dataRow = cellular.dataRow;
 
 return view.extend({
 	handleSave: null,
