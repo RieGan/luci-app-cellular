@@ -66,7 +66,7 @@ ssh root@192.168.1.1 'apk update && apk add --allow-untrusted /tmp/luci-app-cell
 
 `--allow-untrusted` is needed because the package is not signed by OpenWrt. It works on
 every architecture and also installs `modemmanager`, `luci-proto-modemmanager`,
-`sms-tool`, `qmi-utils`, `ucode-mod-socket` and `kmod-usb-serial-option`.
+`sms-tool`, `qmi-utils`, `ucode-mod-socket`, `tc-tiny`, `kmod-sched-cake` and `kmod-usb-serial-option`.
 
 ## Configuration
 
@@ -80,6 +80,7 @@ every architecture and also installs `modemmanager`, `luci-proto-modemmanager`,
 | `at_bind` | `0` | Enable the AT port of the T99W175, see below |
 | `sms_log` | `1` | Log the sender of each new SMS (never the text) |
 | `calls` | `auto` | `auto`: SIM calls when the modem supports them; `off`: never |
+| `ack_queue` | `0` | `1`: limit the ACKs sent during downloads, see [below](#ack-queue) |
 | `speedtest_server` | | `host:port` of an Ookla server; empty picks the nearest one |
 
 Mode, operator and APN are stored in `/etc/config/network`, in the interface that uses
@@ -121,6 +122,17 @@ route. It takes about 30 seconds and up to about 400 MB of mobile data.
 The last 50 results are kept in `/etc/cellular/`, also after a firmware upgrade. The
 servers come from speedtest.net and belong to Ookla and its partners, which see the
 public IP address of the modem.
+
+## ACK queue
+
+During a fast download the router sends thousands of confirmations (ACKs) per second. On
+a T99W175 that made other small packets disappear: pings got lost and small downloads
+stalled. With `ack_queue=1` ACKs are sent at up to 400 kbit/s, and only those that a
+newer one replaces are dropped. Other traffic has no limit.
+
+In a short test from the LAN, lost pings went from 18 of 301 to 0 of 300. Ping did not
+get lower: that depends on how busy the mobile network is. The option is off by default
+and does nothing when another traffic shaper, such as SQM, is active on the modem.
 
 ## Antenna check
 

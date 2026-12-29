@@ -9,6 +9,7 @@ import { mkdir, chmod } from 'fs';
 import { cursor } from 'uci';
 import { openlog, syslog, LOG_PID, LOG_DAEMON, LOG_NOTICE, LOG_ERR } from 'log';
 import * as mm from 'cellular.mm';
+import * as ackqueue from 'cellular.ackqueue';
 import * as esim from 'cellular.esim';
 import * as parse from 'cellular.parse';
 import * as validate from 'cellular.validate';
@@ -27,7 +28,8 @@ const cfg = {
 	at_bind: opt('at_bind', '0') == '1',
 	sms_log: opt('sms_log', '1') == '1',
 	calls: opt('calls', 'auto') != 'off',
-	speedtest_server: opt('speedtest_server', '')
+	speedtest_server: opt('speedtest_server', ''),
+	ack_queue: opt('ack_queue', '0') == '1'
 };
 
 let jobs = jobtable.create();
@@ -455,6 +457,9 @@ if (!object) {
 	exit(1);
 }
 
+// left over from a crash, or from before the option was turned off
+ackqueue.clear();
+
 poll_timer = uloop.timer(1, poll);
 
 // A crashed worker sends nothing back
@@ -469,3 +474,5 @@ watchdog = uloop.interval(5000, () => {
 
 uloop.run();
 uloop.done();
+if (cfg.ack_queue)
+	ackqueue.clear();

@@ -101,6 +101,10 @@ return view.extend({
 		o.default = '1';
 		o.rmempty = false;
 
+		o = s.option(form.Flag, 'ack_queue', _('ACK queue'), _('Try this when pages stall or pings get lost during a fast download. It limits only the confirmations the router sends for received data. It does not help when the mobile network itself is busy.'));
+		o.default = '0';
+		o.rmempty = false;
+
 		o = s.option(form.Flag, 'at_bind', _('AT port'), _('Foxconn T99W175 / Dell DW5930e over USB only: enables AT commands, changing the IMEI and the modem temperature. ModemManager restarts once, which interrupts mobile data.'));
 		o.default = '0';
 		o.rmempty = false;

@@ -7,6 +7,7 @@ import { cursor } from 'uci';
 import * as parse from 'cellular.parse';
 import * as at from 'cellular.at';
 import { guarded, is_connected } from 'cellular.rollback';
+import * as ackqueue from 'cellular.ackqueue';
 import * as qmi from 'cellular.qmi';
 import * as validate from 'cellular.validate';
 import { run } from 'cellular.run';
@@ -176,6 +177,8 @@ function read_modem(path, cache, cfg, live, mm_pid) {
 	delete m.bearers;
 
 	m.network = network_info(m.device);
+	if (cfg.ack_queue && m.network?.up && m.network.device)
+		ackqueue.update(m.network.device, cache);
 
 	m.at_supported = at.supported(m.physdev);
 	if (cfg.at_bind && m.at_supported) {
