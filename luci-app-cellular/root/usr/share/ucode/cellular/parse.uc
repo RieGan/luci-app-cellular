@@ -370,11 +370,31 @@ export function antennas(text) {
 	} : null;
 };
 
-function median(l) {
+// AT^DEBUG? reply: channel widths in MHz. null without one.
+export function widths(text) {
+	// carrier aggregation adds more LTE cells after the main one, so the first match counts
+	let width = (r) => num(match(text ?? '', r)?.[1]);
+	let lte = width(/lte_band_width: *([0-9]+(\.[0-9]+)?)MHz/), nr = width(/nr_band_width: *([0-9]+(\.[0-9]+)?)MHz/);
+	return lte != null || nr != null ? { lte, nr } : null;
+};
+
+export function median(l) {
 	l = sort([ ...l ], (a, b) => a - b);
 	let n = length(l), i = int(n / 2);
 	return n % 2 ? l[i] : (l[i - 1] + l[i]) / 2.0;
-}
+};
+
+// Highest mean of n values in a row
+export function best_mean(l, n) {
+	let best = 0.0;
+	for (let i = 0; i + n <= length(l); i++) {
+		let sum = 0.0;
+		for (let x in slice(l, i, i + n))
+			sum += x;
+		best = max(best, sum / n);
+	}
+	return best;
+};
 
 // Indexes of paths far below the others, which points to a loose or broken antenna
 export function weak_paths(list) {

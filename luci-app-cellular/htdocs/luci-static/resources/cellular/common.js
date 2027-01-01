@@ -3,6 +3,7 @@
 'require rpc';
 'require ui';
 'require dom';
+'require poll';
 
 var COLOR_OK = '#2e9e44', COLOR_WARN = '#e69500', COLOR_BAD = '#d93025';
 
@@ -49,7 +50,9 @@ var api = {
 	speedtest: declare('speedtest', [ 'modem' ]),
 	speed_history: declare('speed_history', []),
 	antenna_save: declare('antenna_save', [ 'modem' ]),
-	antenna_saved: declare('antenna_saved', [])
+	antenna_saved: declare('antenna_saved', []),
+	band_test: declare('band_test', [ 'modem' ]),
+	band_result: declare('band_result', [])
 };
 
 function delay(ms) {
@@ -92,6 +95,17 @@ return baseclass.extend({
 		return api.status(!!live).catch(function() {
 			return { modems: [], error: _('The cellular service is not running. Enable it with "/etc/init.d/cellular enable; /etc/init.d/cellular start".') };
 		});
+	},
+
+	// Runs fn regularly, but not in a hidden tab: asking keeps the modem busy
+	poll: function(fn, seconds) {
+		poll.add(function() { return document.hidden ? Promise.resolve() : fn(); }, seconds);
+	},
+
+	// Same text, same content: then there is nothing to redraw
+	stamp: function(st) {
+		var m = this.pick(st);
+		return JSON.stringify([ st.updated, st.error, m && m.id ]);
 	},
 
 	// The modem shown on every page; remembered while the browser tab is open
@@ -230,6 +244,26 @@ return baseclass.extend({
 	band: function(b) {
 		var m = String(b).match(/^(utran|eutran|ngran)-(\d+)$/);
 		return m ? { utran: 'U', eutran: 'B', ngran: 'n' }[m[1]] + m[2] : b;
+	},
+
+	// Where an LTE cell is, or null when the modem does not tell
+	tower: function(cell) {
+		if (!cell || (cell.type && cell.type != 'lte') || !/^[0-9A-Fa-f]+$/.test(cell.ci || ''))
+			return null;
+		var n = parseInt(cell.ci, 16), op = /^\d{5,6}$/.test(cell.operator_id || '') ? cell.operator_id : null;
+		return {
+			// an LTE cell ID is the tower number and 8 bits for the sector
+			enb: n >> 8,
+			sector: n & 255,
+			// microseconds for the way there and back: 150 m each
+			km: cell.timing_advance == null ? null : Math.round(cell.timing_advance * 15) / 100,
+			map: op ? 'https://www.cellmapper.net/map?MCC=%s&MNC=%d&type=LTE'.format(op.slice(0, 3), parseInt(op.slice(3), 10)) : null
+		};
+	},
+
+	// The LTE cell in use
+	servingCell: function(m) {
+		return (m.cells || []).filter(function(c) { return c.serving && c.type == 'lte'; })[0] || null;
 	},
 
 	tech: function(t) {

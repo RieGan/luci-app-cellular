@@ -1,6 +1,5 @@
 'use strict';
 'require view';
-'require poll';
 'require cellular.common as cellular';
 
 // text-safe replacement, see cellular/common.js
@@ -90,7 +89,7 @@ return view.extend({
 		this.body = E('div');
 		this.dialer = E('div', {}, this.renderDialer());
 		this.draw();
-		poll.add(function() { return cellular.status(true).then(function(s) { self.st = s; self.draw(); }); }, 3);
+		cellular.poll(function() { return cellular.status(true).then(function(s) { self.st = s; self.draw(); }); }, 3);
 		return E([], [
 			E('h2', {}, _('Calls')),
 			cellular.modemSelect(st, function() { self.draw(); }),

@@ -3,13 +3,13 @@
 		"description": "Grant access to the cellular modem app",
 		"read": {
 			"ubus": {
-				"cellular": [ "status", "job", "sms_list", "esim_info", "speed_history", "antenna_saved" ]
+				"cellular": [ "status", "job", "sms_list", "esim_info", "speed_history", "antenna_saved", "band_result" ]
 			},
 			"uci": [ "cellular" ]
 		},
 		"write": {
 			"ubus": {
-				"cellular": [ "set_mode", "set_bands", "scan", "set_operator", "set_apn", "power", "sim", "esim", "sms_send", "sms_delete", "ussd", "call", "set_imei", "at_command", "speedtest", "antenna_save" ]
+				"cellular": [ "set_mode", "set_bands", "scan", "set_operator", "set_apn", "power", "sim", "esim", "sms_send", "sms_delete", "ussd", "call", "set_imei", "at_command", "speedtest", "antenna_save", "band_test" ]
 			},
 			"uci": [ "cellular" ]
 		}

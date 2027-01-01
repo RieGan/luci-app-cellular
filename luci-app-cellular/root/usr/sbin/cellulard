@@ -5,11 +5,12 @@
 
 import * as uloop from 'uloop';
 import * as libubus from 'ubus';
-import { mkdir, chmod } from 'fs';
+import { mkdir, chmod, readfile } from 'fs';
 import { cursor } from 'uci';
 import { openlog, syslog, LOG_PID, LOG_DAEMON, LOG_NOTICE, LOG_ERR } from 'log';
 import * as mm from 'cellular.mm';
 import * as ackqueue from 'cellular.ackqueue';
+import * as bandtest from 'cellular.bandtest';
 import * as esim from 'cellular.esim';
 import * as parse from 'cellular.parse';
 import * as validate from 'cellular.validate';
@@ -18,6 +19,11 @@ import * as speedtest from 'cellular.speedtest';
 import * as store from 'cellular.store';
 
 const LIVE_SECONDS = 30, LIVE_INTERVAL = 5, CALL_INTERVAL = 2;
+// seconds: time for a band to find a network, and time without service before the bands
+// from before the band test return
+const SEARCH = 45, NO_SERVICE = 300;
+// modem states with the radio on
+const ACTIVE = [ 'enabled', 'searching', 'registered', 'connecting', 'connected' ];
 
 let ctx = cursor();
 let opt = (k, def) => ctx.get('cellular', 'main', k) ?? def;
@@ -37,6 +43,13 @@ let state = { modems: [], error: 'starting', updated: null };
 let caches = {}, chips = {};
 let live_until = 0, poll_task = null, poll_started = 0, poll_timer, watchdog;
 let current = null, after_poll = [], seen_sms = {}, sms_polls = 0;
+// /etc/cellular/bandtest.json, each part only when it applies:
+// running: { id, bands } during a test, bands from before it
+// last: the result to show
+// fallback: { id, bands, applied } bands to return to when `applied` has no service
+let band_state = store.load('bandtest') ?? {}, bands_retry = 0, no_service_since = null;
+// defined below start(), which it needs
+let check_bands;
 
 openlog('cellulard', LOG_PID, LOG_DAEMON);
 mkdir('/var/run/cellular', 0700);
@@ -64,7 +77,7 @@ function log_new_sms() {
 				syslog(LOG_NOTICE, 'New SMS from %s', s.number ?? 'unknown');
 			seen_sms[key] = true;
 		}
-		ready = ready || (m.caps.sms && m.state in [ 'enabled', 'searching', 'registered', 'connecting', 'connected' ]);
+		ready = ready || (m.caps.sms && m.state in ACTIVE);
 	}
 	if (ready)
 		sms_polls++;
@@ -81,13 +94,16 @@ function poll_done(snap) {
 	after_poll = [];
 	for (let fn in waiting)
 		fn();
+	if (snap)
+		check_bands();
 	poll_timer.set(next_delay() * 1000);
 }
 
 function poll() {
 	if (poll_task)
 		return;
-	let live = time() < live_until, prev = caches;
+	// after a call was placed, the next poll has to show it
+	let live = time() < live_until || current?.name == 'call', prev = caches;
 	let c = { ...cfg, at_busy: current?.name in [ 'at_command', 'set_imei' ] };
 	poll_started = time();
 	poll_task = uloop.task(() => mm.snapshot(prev, c, live), poll_done);
@@ -113,6 +129,9 @@ function finish(job, result) {
 	if (job.over)
 		return;
 	job.over = true;
+	// their workers wrote the file
+	if (job.name in [ 'band_test', 'restore_bands' ])
+		band_state = store.load('bandtest') ?? {};
 	refresh_then(() => {
 		if (current == job)
 			current = null;
@@ -152,6 +171,67 @@ function start(name, fn, force, done) {
 	return { job: job.id };
 }
 
+function restore_bands(m, key) {
+	let bands = band_state[key].bands;
+	bands_retry = time() + 60;
+	start('restore_bands', () => {
+		let err = mm.put_bands(m, bands);
+		if (err)
+			return { error: err };
+		let s = store.load('bandtest') ?? {};
+		delete s[key];
+		let saved = store.save('bandtest', s);
+		mm.wait_connected(m.id, m.network.name, cfg.rollback);
+		return { saved };
+	}, false, (result) => {
+		// without this note it would start over and cut the connection every minute
+		if (result.saved === false)
+			bands_retry = time() + 86400;
+	});
+}
+
+function no_service(m) {
+	// Right after losing service the state can stay "connected"; only the registration tells
+	if (m.state in ACTIVE)
+		return !(m.registration in [ 'home', 'roaming' ]);
+	// netifd turns the modem off when it finds no network, e.g. after a reboot. Without
+	// this error somebody stopped the interface, and with low power the radio.
+	return m.state == 'disabled' && m.power_state == 'on' && 'MM_3GPP_OPERATOR_REGISTRATION_FAILED' in m.network.errors;
+}
+
+// Brings the previous bands back after an interrupted test, or when the chosen band has
+// lost its service
+check_bands = function() {
+	let running = band_state.running, fallback = band_state.fallback;
+	if (!running && !fallback) {
+		no_service_since = null;
+		return;
+	}
+	if (current || time() < bands_retry)
+		return;
+
+	let id = (running ?? fallback).id;
+	let m = filter(state.modems, (x) => x.id == id && x.network)[0];
+	if (running) {
+		if (m && !(m.state in [ 'failed', 'locked', 'initializing', 'unknown' ])) {
+			syslog(LOG_NOTICE, 'band test was interrupted, restoring the previous bands');
+			restore_bands(m, 'running');
+		}
+		return;
+	}
+
+	// a band change by the user makes same() false, so this never overrides it
+	if (!m || !bandtest.same(m.current_bands, fallback.applied) || !no_service(m)) {
+		no_service_since = null;
+		return;
+	}
+	no_service_since ??= time();
+	if (time() - no_service_since >= NO_SERVICE) {
+		syslog(LOG_NOTICE, 'no service for 5 minutes, turning the previous bands back on');
+		restore_bands(m, 'fallback');
+	}
+};
+
 function pick(id) {
 	for (let m in state.modems)
 		if (!id || m.id == id)
@@ -169,6 +249,67 @@ function with_modem(req, need, fn) {
 	if (need in [ 'sms', 'voice', 'ussd', 'at' ] && !m.caps[need])
 		return { error: 'not supported by this modem' };
 	return fn(m, req.args);
+}
+
+function parent_pid() {
+	return split(readfile('/proc/self/stat') ?? '', ' ')[3];
+}
+
+// Runs in a worker
+function band_test(m, progress) {
+	let before = m.current_bands, last = store.load('bandtest')?.last, parent = parent_pid();
+	// when the service has died, the next one restores the bands: do not get in its way
+	let check = () => {
+		if (parent_pid() != parent)
+			exit(1);
+	};
+
+	// before any band changes: without a server the test is pointless
+	progress('Looking for a test server');
+	let server = speedtest.pick_server(m.network, cfg.speedtest_server);
+	if (!server)
+		return { error: 'no test server answered over the modem' };
+
+	if (!store.save('bandtest', { last, running: { id: m.id, bands: before } }))
+		return { error: 'cannot write to /etc/cellular' };
+
+	let r = bandtest.run(before, m.supported_bands, {
+		apply: function(bands) {
+			check();
+			return mm.put_bands(m, bands);
+		},
+		wait: (search) => mm.wait_connected(m.id, m.network.name, cfg.rollback, search ? SEARCH : null),
+		measure: function() {
+			// 5G joins after LTE
+			sleep(10000);
+			check();
+			let link = mm.link(m);
+			if (!link?.network?.device)
+				return { error: 'the modem is not connected' };
+			let t = speedtest.quick(link.network, server);
+			if (t.error)
+				return t;
+			link = mm.link(m);
+			let snr = link?.signal?.['5g']?.snr, c = link?.cell;
+			return {
+				...t,
+				// the modem reports -3276.8 without 5G
+				nr: snr != null && snr > -50,
+				cell: c ? { ci: c.ci, operator_id: c.operator_id, band: c.band, timing_advance: c.timing_advance } : null
+			};
+		},
+		progress
+	});
+
+	check();
+	let next = { last: { time: time(), rows: r.rows, chosen: r.chosen, bytes: r.bytes, error: r.error } };
+	if (!r.error)
+		next.fallback = { id: m.id, bands: before, applied: r.bands };
+	else if (!r.restored)
+		next.running = { id: m.id, bands: before };
+	if (!store.save('bandtest', next))
+		return { error: 'cannot write to /etc/cellular' };
+	return r.error ? { error: r.error } : { chosen: r.chosen };
 }
 
 function public_modem(m) {
@@ -416,6 +557,22 @@ const methods = {
 		})
 	},
 
+	band_test: {
+		args: { modem: '' },
+		call: (req) => with_modem(req, 'network', (m) => {
+			if (!m.network.up || !m.network.device)
+				return { error: 'the modem is not connected' };
+			if (length(filter(bandtest.expand(m.current_bands, m.supported_bands), bandtest.is_lte)) < 2)
+				return { error: 'turn on at least two LTE bands on the Network page first' };
+			return start('band_test', (progress) => band_test(m, progress));
+		})
+	},
+
+	band_result: {
+		args: {},
+		call: () => band_state.last ? { last: band_state.last } : {}
+	},
+
 	speed_history: {
 		args: {},
 		call: () => ({ tests: speedtest.history() })
@@ -473,6 +630,9 @@ watchdog = uloop.interval(5000, () => {
 });
 
 uloop.run();
+// the worker would go on changing bands; the next start restores them
+if (current?.name == 'band_test')
+	current.task.kill();
 uloop.done();
 if (cfg.ack_queue)
 	ackqueue.clear();

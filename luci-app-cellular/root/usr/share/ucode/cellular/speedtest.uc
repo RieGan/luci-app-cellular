@@ -1,5 +1,5 @@
 // Speed and ping test against Ookla servers, always over the modem. Blocks for about
-// 30 s, so the daemon only calls run_test() from a worker.
+// 30 s, so the daemon only calls run_test() and quick() from a worker.
 'use strict';
 
 import { readfile } from 'fs';
@@ -15,6 +15,11 @@ const LIST = 'https://www.speedtest.net/api/js/servers?engine=js&limit=5';
 const KEEP = 50;
 const CONNECTIONS = 4, SIZE = 1000000000;
 const PHASE = 10000, WARMUP = 2000, PING_PAUSE = 200;
+const DRAIN = 1500;
+// Download on one band is steady, upload is not: one download, several uploads.
+// After a reconnect the network can take 20 s to move a download from LTE to 5G, so that
+// one goes on until enough data has arrived, and its best seconds in a row count.
+const QUICK_DOWN = 30000, QUICK_BYTES = 200000000, QUICK_STEADY = 3, QUICK_UP = 8000, QUICK_UPS = 3;
 
 function now() {
 	let c = clock(true);
@@ -98,9 +103,10 @@ function idle(server, net) {
 	return mean(l);
 }
 
-// Moves data over several connections and measures ping on one more.
+// Moves data over several connections for `phase` ms and measures ping on one more.
+// With `enough` it ends after that many bytes, and mbps is the best steady speed.
 // Returns { mbps, ms, max_ms }, or null when the server hung up.
-function load(server, net, upload, counter) {
+function load(server, net, upload, counter, phase, enough) {
 	let data = [], buf = 'x', want = upload ? socket.POLLOUT : socket.POLLIN;
 	let probe = open(server, net);
 	for (let i = 0; i < CONNECTIONS; i++) {
@@ -111,8 +117,9 @@ function load(server, net, upload, counter) {
 	while (upload && length(buf) < 65536)
 		buf += buf;
 
-	let start = now(), end = start + PHASE, t = start;
+	let start = now(), end = start + phase, t = start;
 	let from = null, from_time, sent = null, next = start, pings = [];
+	let first = counter(), step = first, step_time = start, steps = [];
 	for (let s in data)
 		s.send(upload ? `UPLOAD ${SIZE} 0\n` : `DOWNLOAD ${SIZE}\n`);
 
@@ -120,6 +127,14 @@ function load(server, net, upload, counter) {
 		if (from == null && t - start >= WARMUP) {
 			from = counter();
 			from_time = t;
+		}
+		if (enough && t - step_time >= 1000) {
+			let n = counter();
+			push(steps, (n - step) * 8.0 / (t - step_time) / 1000);
+			step = n;
+			step_time = t;
+			if (n - first >= enough && from != null && length(steps) >= QUICK_STEADY)
+				break;
 		}
 		if (probe && sent == null && t >= next) {
 			probe.send('PING 1\n', socket.MSG_DONTWAIT);
@@ -164,17 +179,48 @@ function load(server, net, upload, counter) {
 	probe?.close();
 
 	return alive && from != null ? {
-		mbps: int(bytes * 80.0 / (t - from_time) / 1000 + 0.5) / 10.0,
+		mbps: int((enough ? parse.best_mean(steps, QUICK_STEADY) : bytes * 8.0 / (t - from_time) / 1000) * 10 + 0.5) / 10.0,
 		ms: mean(pings),
 		max_ms: length(pings) ? max(...pings) : null
 	} : null;
 }
 
-export function run_test(m, own, progress) {
-	let dev = m.network.device, mark = cursor().get('mwan3', 'globals', 'mmx_mask');
-	let net = { device: dev, mark: mark ? +mark : 0, family: length(m.network.ipv4) ? socket.AF_INET : socket.AF_INET6 };
+// How to reach the modem, and its traffic counters
+function target(network) {
+	let dev = network.device, mark = cursor().get('mwan3', 'globals', 'mmx_mask');
 	let stat = (n) => +trim(readfile(`/sys/class/net/${dev}/statistics/${n}`) ?? '0');
-	let rx = () => stat('rx_bytes'), tx = () => stat('tx_bytes');
+	return {
+		net: { device: dev, mark: mark ? +mark : 0, family: length(network.ipv4) ? socket.AF_INET : socket.AF_INET6 },
+		rx: () => stat('rx_bytes'),
+		tx: () => stat('tx_bytes')
+	};
+}
+
+// The server for quick(), or null
+export function pick_server(network, own) {
+	return nearest(server_list(own), target(network).net);
+};
+
+// Short test for comparing bands; not stored in the history
+export function quick(network, server) {
+	let t = target(network), before = t.rx() + t.tx();
+	let used = () => t.rx() + t.tx() - before;
+
+	let phases = [ load(server, t.net, false, t.rx, QUICK_DOWN, QUICK_BYTES) ];
+	sleep(DRAIN);
+	for (let i = 0; i < QUICK_UPS && phases[-1]; i++)
+		push(phases, load(server, t.net, true, t.tx, QUICK_UP));
+	if (!phases[-1])
+		return { error: 'the test server closed the connection', bytes: used() };
+
+	let ping = filter(map(phases, (p) => p.ms), (ms) => ms != null);
+	if (!length(ping))
+		return { error: 'no ping reply', bytes: used() };
+	return { down: phases[0].mbps, up: map(slice(phases, 1), (p) => p.mbps), ping, bytes: used() };
+};
+
+export function run_test(m, own, progress) {
+	let t = target(m.network), net = t.net, rx = t.rx, tx = t.tx;
 	let before = rx() + tx();
 
 	progress('Measuring ping');
@@ -184,14 +230,14 @@ export function run_test(m, own, progress) {
 	let idle_ms = idle(server, net);
 
 	progress('Testing download');
-	let down = load(server, net, false, rx);
+	let down = load(server, net, false, rx, PHASE);
 	if (!down)
 		return { error: 'the test server closed the connection' };
 	// let the rest of the download drain, or it would slow down the upload
-	sleep(1500);
+	sleep(DRAIN);
 
 	progress('Testing upload');
-	let up = load(server, net, true, tx);
+	let up = load(server, net, true, tx, PHASE);
 	if (!up)
 		return { error: 'the test server closed the connection' };
 

@@ -9,14 +9,15 @@ mobile connection is undone automatically.
 Everything is under **Network → Cellular**:
 
 - **Overview**: operator, technology, signal (RSRP, RSRQ, SNR) for LTE and 5G, cells,
-  IP address, traffic, SIM and modem details.
+  the [tower](#tower), IP address, traffic, SIM and modem details.
 - **Network settings**: network mode, bands, network scan and operator choice, APN and
   login, radio on/off, modem restart, SIM slot and PIN.
 - **eSIM**: list, add, use, rename and delete profiles on the eSIM chip of the modem, see
   [below](#esim).
 - **SMS**: conversations by number, sending, deleting, USSD codes.
 - **Calls**: dial, answer, hang up, DTMF tones. Can be turned off.
-- **Tests**: [speed test](#speed-test) with ping under load and a history, and an
+- **Tests**: [speed test](#speed-test) with ping under load and a history, a
+  [band test](#band-test) that finds and keeps the best LTE band, and an
   [antenna check](#antenna-check) (T99W175 only).
 - **Advanced**: service settings, [IMEI change](#t99w175-imei) and an AT console (the
   last two on the Foxconn T99W175 only).
@@ -122,6 +123,32 @@ route. It takes about 30 seconds and up to about 400 MB of mobile data.
 The last 50 results are kept in `/etc/cellular/`, also after a firmware upgrade. The
 servers come from speedtest.net and belong to Ookla and its partners, which see the
 public IP address of the modem.
+
+## Band test
+
+The same page can find the best LTE band. Signal strength does not predict speed, so the
+test measures each band that is turned on, together with your 5G bands:
+
+1. Every LTE band alone: one download, three uploads and ping during all of them. The
+   download goes on for up to 30 seconds, because some networks move it to 5G late.
+2. The best two together, and, if they are close, each of them once more.
+3. The winner is turned on. Two bands together only win with a score at least 10 % higher.
+
+The score counts download, upload and ping under load equally. The test takes about 10 to
+15 minutes and 1 to 2 GB, mobile data stops several times, and it only starts by hand.
+
+The previous bands return when no band passes, when the test is interrupted (also by a
+reboot), and when the modem later has no service for 5 minutes on the chosen band. A
+change you make on the Network page is never undone this way. 3G bands are off during
+the test and return afterwards. 5G bands are not compared: the tower chooses among them.
+
+## Tower
+
+The Overview page shows the number, sector and rough distance of the LTE tower in use,
+which helps to place the router and aim antennas. The distance comes from the signal
+delay in steps of 150 m, and reflections can make it look farther. The CellMapper link
+opens the map of that network; it sends only the network code, so search there for the
+tower number. Channel widths need the AT port of the T99W175.
 
 ## ACK queue
 

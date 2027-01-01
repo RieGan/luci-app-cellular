@@ -1,6 +1,5 @@
 'use strict';
 'require view';
-'require poll';
 'require cellular.common as cellular';
 
 // text-safe replacement, see cellular/common.js
@@ -91,6 +90,32 @@ return view.extend({
 		})));
 	},
 
+	renderTower: function(m) {
+		var c = cellular.servingCell(m), t = cellular.tower(c);
+		if (!t)
+			return E('p', {}, _('The modem does not report the tower ID.'));
+		var w = m.widths || {}, nr = (m.cells || []).filter(function(x) { return x.nsa; })[0];
+		var pci = function(x) { return x.physical_ci ? String(parseInt(x.physical_ci, 16)) : '—'; };
+		var mhz = function(v) { return v == null ? null : v + ' MHz'; };
+		var list = function(l) { return l.filter(function(x) { return x; }).join(', ') || '—'; };
+		return [
+			cellular.table([
+				[ _('Tower number (eNB)'), E('strong', {}, String(t.enb)) ],
+				[ _('Sector'), String(t.sector) ],
+				[ _('Network'), cellular.dash(c.operator_id) ],
+				[ _('Area code (TAC)'), c.tac ? '%d (%s hex)'.format(parseInt(c.tac, 16), c.tac) : '—' ],
+				[ _('Band'), list([ c.band ? 'B' + c.band : null, c.earfcn == null ? null : _('channel %d').format(c.earfcn), mhz(w.lte) ]) ],
+				[ 'PCI', pci(c) ],
+				[ _('Distance'), t.km == null ? '—' : [ _('about %s km').format(t.km), E('div', { 'class': 'cbi-value-description' }, _('Steps of 150 m; reflections can make it look farther.')) ] ],
+				[ _('5G cell'), nr ? list([ nr.band ? 'n' + nr.band : null, mhz(w.nr), 'PCI ' + pci(nr) ]) : '—' ]
+			]),
+			t.map ? E('p', {}, [
+				E('a', { 'href': t.map, 'target': '_blank', 'rel': 'noopener noreferrer' }, _('Find it on CellMapper')), E('br'),
+				_('The link sends only the network code. Search there for the tower number.')
+			]) : null
+		];
+	},
+
 	renderBody: function(st) {
 		var m = cellular.pick(st);
 		if (!m)
@@ -121,6 +146,7 @@ return view.extend({
 				temp ? [ _('Modem temperature'), [ E('strong', {}, temp.max + ' °C'), ' (' + temp.list.map(function(t) { return t.name + ' ' + t.value + ' °C'; }).join(', ') + ')' ] ] : null
 			])),
 			cellular.section(_('Signal quality'), this.renderSignal(m)),
+			cellular.section(_('Tower'), this.renderTower(m)),
 			cellular.section(_('Cells'), this.renderCells(m)),
 			cellular.section(_('Modem and SIM'), cellular.table([
 				[ _('Modem'), cellular.name(m) ],
@@ -143,11 +169,17 @@ return view.extend({
 		var self = this, box = E('div'), top = E('div');
 		var draw = function(s) {
 			st = s;
+			self.drawn = cellular.stamp(s);
 			cellular.content(top, cellular.modemSelect(st, function() { draw(st); }));
 			cellular.content(box, self.renderBody(st));
 		};
 		draw(st);
-		poll.add(function() { return cellular.status(true).then(draw); }, 5);
+		cellular.poll(function() {
+			return cellular.status(true).then(function(s) {
+				if (cellular.stamp(s) != self.drawn)
+					draw(s);
+			});
+		}, 5);
 		return E([], [ E('h2', {}, _('Cellular')), top, box ]);
 	}
 });

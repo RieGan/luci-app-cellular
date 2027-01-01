@@ -14,7 +14,7 @@ PKG_MAINTAINER:=RieGan <riegan@riegan.dev>
 
 LUCI_TITLE:=LuCI app for 4G/5G modems on ModemManager
 LUCI_DESCRIPTION:=Status, network mode, bands, operator, APN, SIM and eSIM settings with automatic rollback, plus SMS, USSD and voice calls for modems managed by ModemManager.
-LUCI_DEPENDS:=+luci-base +ucode-mod-uloop +ucode-mod-log +ucode-mod-io +ucode-mod-socket
+LUCI_DEPENDS:=+luci-base +ucode-mod-uloop +ucode-mod-log +ucode-mod-math +ucode-mod-io +ucode-mod-socket
 # Runtime only: keeps the SDK from compiling them
 LUCI_EXTRA_DEPENDS:=modemmanager (>=1.20), luci-proto-modemmanager (>=0), sms-tool (>=2022), qmi-utils (>=1.36), kmod-usb-serial-option (>=5), tc-tiny (>=6), kmod-sched-cake (>=6)
 LUCI_PKGARCH:=all

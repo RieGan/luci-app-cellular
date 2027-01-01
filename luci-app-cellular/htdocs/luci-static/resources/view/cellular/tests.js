@@ -1,6 +1,5 @@
 'use strict';
 'require view';
-'require poll';
 'require cellular.common as cellular';
 
 // text-safe replacement, see cellular/common.js
@@ -35,7 +34,43 @@ return view.extend({
 		return Promise.all([
 			cellular.status(true),
 			L.resolveDefault(cellular.api.speed_history(), {}),
-			L.resolveDefault(cellular.api.antenna_saved(), {})
+			L.resolveDefault(cellular.api.antenna_saved(), {}),
+			L.resolveDefault(cellular.api.band_result(), {})
+		]);
+	},
+
+	// promise: the reply of band_test, or a job that already runs
+	runBandTest: function(promise) {
+		var self = this;
+		cellular.run(promise, _('Band test'), _('If the test is interrupted, the previous bands return by themselves.')).catch(function() {}).then(function() {
+			return cellular.api.band_result();
+		}).then(function(r) { self.drawBands(r.last); }).catch(function() {});
+	},
+
+	drawBands: function(last) {
+		if (!last) {
+			cellular.content(this.bands, E('p', {}, _('No tests yet.')));
+			return;
+		}
+		var names = function(l) { return l.map(cellular.band).join(' + '); };
+		var titles = [ _('LTE bands'), _('Tower'), '5G', _('Download'), _('Upload'), _('Ping under load'), _('Score'), _('Result') ];
+		var rows = last.rows.slice().sort(function(a, b) { return (b.score == null ? -1 : b.score) - (a.score == null ? -1 : a.score); });
+		cellular.content(this.bands, [
+			cellular.wide([ cellular.header(titles) ].concat(rows.map(function(r) {
+				var ok = r.state == 'ok', t = ok ? cellular.tower(r.cell) : null;
+				var chosen = last.chosen && names(last.chosen) == names(r.bands);
+				return cellular.dataRow(titles, [
+					names(r.bands) + (ok && r.bands.length > 1 && r.cell && r.cell.band ? ' (' + _('used B%d').format(r.cell.band) + ')' : ''),
+					t ? '%d / %d'.format(t.enb, t.sector) + (t.km == null ? '' : ', ~%s km'.format(t.km)) : '—',
+					ok ? (r.nr ? _('yes') : _('no')) : '—',
+					mbps(ok ? r.down : null), mbps(ok ? r.up : null), ms(ok ? Math.round(r.ping) : null),
+					ok ? Math.round(r.score * 100) + ' %' : '—',
+					chosen ? E('strong', {}, _('selected')) : ok ? '' : _(r.state)
+				]);
+			}))),
+			E('p', {}, _('%s, %s of data used.').format(when(last.time), '%1024.1mB'.format(last.bytes))),
+			last.error ? E('div', { 'class': 'alert-message warning' }, last.error) : null,
+			last.chosen ? E('p', {}, _('If this band has no service for 5 minutes, the previous bands are turned on again.')) : null
 		]);
 	},
 
@@ -99,7 +134,10 @@ return view.extend({
 			return E('p', {}, _('Waiting for the first reading…'));
 
 		var titles = [ _('Path'), _('Now'), _('Average'), _('Saved'), _('Difference') ];
+		// readings only compare on the same sector
+		var t = cellular.tower(cellular.servingCell(m));
 		return [
+			t ? E('p', {}, _('Tower %d, sector %d').format(t.enb, t.sector) + (t.km == null ? '' : ', ' + _('about %s km').format(t.km))) : null,
 			cellular.wide([ cellular.header(titles) ].concat(this.antennaRows(a, titles))),
 			E('p', {}, _('Average of %d readings. Path numbers are not the numbers printed next to the antenna sockets.').format(a.count)),
 			saved ? E('p', {}, _('Saved: %s').format(when(saved.time))) : null,
@@ -115,6 +153,7 @@ return view.extend({
 	},
 
 	drawAntennas: function() {
+		this.drawn = cellular.stamp(this.st);
 		cellular.content(this.antennas, this.renderAntennas());
 	},
 
@@ -125,17 +164,24 @@ return view.extend({
 		this.result = E('div');
 		this.history = E('div');
 		this.antennas = E('div');
+		this.bands = E('div');
 		this.drawHistory(data[1].tests);
+		this.drawBands(data[3].last);
 		this.drawAntennas();
 
 		// built once: redrawing it would close an open list
 		var select = cellular.modemSelect(this.st, function() { self.drawAntennas(); });
-		poll.add(function() {
+		cellular.poll(function() {
 			return cellular.status(true).then(function(st) {
 				self.st = st;
-				self.drawAntennas();
+				if (cellular.stamp(st) != self.drawn)
+					self.drawAntennas();
 			});
 		}, 5);
+
+		// the page was closed or reloaded during a test
+		if (this.st.job && this.st.job.name == 'band_test')
+			this.runBandTest(Promise.resolve({ job: this.st.job.id }));
 
 		return E([], [
 			E('h2', {}, _('Tests')),
@@ -146,6 +192,16 @@ return view.extend({
 					cellular.confirm(_('Speed test'), _('The test uses mobile data: up to about 400 MB on a fast connection. It takes about 30 seconds.'), _('Start'), function() { self.runTest(); });
 				}),
 				this.result
+			]),
+			cellular.section(_('Band test'), [
+				E('p', {}, _('Tries every LTE band that is turned on, together with the 5G bands, and keeps the best one. Download, upload and ping under load count equally.')),
+				cellular.button(_('Start'), 'cbi-button-action', function() {
+					cellular.confirm(_('Band test'), _('Mobile data stops several times and the test uses about 1 to 2 GB. It takes about 10 to 15 minutes. Avoid other downloads meanwhile. You can close this page: the test goes on.'), _('Start'), function() {
+						var m = cellular.pick(self.st);
+						self.runBandTest(cellular.api.band_test(m ? m.id : ''));
+					});
+				}),
+				this.bands
 			]),
 			cellular.section(_('History'), this.history),
 			cellular.section(_('Antennas'), this.antennas)

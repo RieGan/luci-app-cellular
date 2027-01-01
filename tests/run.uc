@@ -6,6 +6,7 @@ import * as parse from 'cellular.parse';
 import * as qmi from 'cellular.qmi';
 import * as validate from 'cellular.validate';
 import * as jobtable from 'cellular.jobs';
+import * as bandtest from 'cellular.bandtest';
 import { guarded, is_connected } from 'cellular.rollback';
 import { command_line, limited, run } from 'cellular.run';
 import { render } from 'cellular_voip.render';
@@ -141,6 +142,22 @@ test('parse.antennas: real T99W175 reply', () => {
 	eq(parse.antennas(replace(text, '-109.0dBm,NA', 'NA,-80.0dBm')).lte, [ -94.5, null, -80.0 ], 'gap');
 	eq(parse.antennas('No response from modem.\n'), null);
 	eq(parse.antennas(null), null);
+});
+
+test('parse.widths: real T99W175 reply', () => {
+	let text = fixture('debug_nsa.txt');
+	eq(parse.widths(text), { lte: 10.0, nr: 60.0 });
+	eq(parse.widths(text + 'scell: lte_band:1 lte_band_width:20.0MHz\n'), { lte: 10.0, nr: 60.0 }, 'carrier aggregation');
+	eq(parse.widths(split(text, 'nr_band:')[0]), { lte: 10.0, nr: null }, 'LTE only');
+	eq(parse.widths('No response from modem.'), null);
+	eq(parse.widths(null), null);
+});
+
+test('parse.best_mean: a slow start does not count', () => {
+	// download of a real modem that moved to 5G after 4 s
+	eq(parse.best_mean([ 19, 44, 83, 171, 286, 282, 280 ], 3) > 282, true);
+	eq(parse.best_mean([ 1, 300, 2, 3 ], 3) < 102, true, 'one burst is not steady');
+	eq(parse.best_mean([ 5, 5 ], 3), 0.0);
 });
 
 test('parse.weak_paths', () => {
@@ -329,6 +346,133 @@ test('is_connected needs registration and interface', () => {
 	eq(is_connected('home', { up: false }), false);
 	eq(is_connected('home', null), false);
 	eq(is_connected(null, { up: true }), false);
+});
+
+// bandtest ----------------------------------------------------------------
+
+const NR = [ 'ngran-1', 'ngran-41' ];
+
+function row(bands, downs, ups, pings) {
+	return { bands: map(bands, (b) => 'eutran-' + b), state: 'ok', downs, ups, pings };
+}
+
+// plan: per set of LTE bands ("3" or "3+8") a list of visits: a quality, or null for no
+// connection. Quality 1 is 100/10 Mbit/s and 50 ms; the last visit repeats.
+function band_run(before, plan, o) {
+	let log = [], texts = [], cur, lte, seen = {};
+	let r = bandtest.run(before, [ 'eutran-1', 'eutran-3', ...NR ], {
+		apply: function(bands) {
+			cur = join('+', map(filter(bands, bandtest.is_lte), (b) => substr(b, 7)));
+			push(log, join(' ', bands));
+			return o?.refuse?.(length(log)) ? 'refused' : null;
+		},
+		wait: function(search) {
+			if (!search)
+				return !(o?.lost?.(length(log)));
+			let l = plan[cur], n = seen[cur] ?? 0;
+			seen[cur] = n + 1;
+			lte = l ? l[min(n, length(l) - 1)] : null;
+			return lte != null;
+		},
+		measure: () => o?.broken == cur ? { error: 'closed', bytes: 1 } :
+			{ down: 100.0 * lte, up: [ 10.0 * lte, 10.0 * lte, 10.0 * lte ], ping: [ 50 / lte ], bytes: 1, nr: true, cell: { band: +cur } },
+		progress: (t) => push(texts, t)
+	});
+	return { r, log, texts };
+}
+
+const states = (r) => map(r.rows, (x) => join('+', map(x.bands, (b) => substr(b, 7))) + ' ' + x.state);
+const BEFORE = [ 'eutran-8', 'eutran-3', 'eutran-40', ...NR ];
+
+test('bandtest.choose: results of a real router', () => {
+	let rows = [
+		row([ 1 ], [ 7.5 ], [ 11.9 ], [ 246, 308 ]),
+		row([ 8 ], [ 297, 285.1, 285.1 ], [ 3.1, 15.5, 0.4 ], [ 108, 211, 213 ]),
+		row([ 3 ], [ 262.4, 262.6, 270.3 ], [ 8.9, 9.2, 9.9 ], [ 94, 188, 172 ])
+	];
+	eq(bandtest.choose(rows).bands, [ 'eutran-3' ]);
+	eq(rows[0].score < rows[1].score, true);
+});
+
+test('bandtest.choose: a pair needs a clear gain', () => {
+	let pick = (gain) => length(bandtest.choose([
+		row([ 3 ], [ 100 ], [ 10 ], [ 100 ]), row([ 3, 8 ], [ 100 * gain ], [ 10 * gain ], [ 100 / gain ])
+	]).bands);
+	eq(pick(1.05), 1);
+	eq(pick(1.15), 2);
+	eq(length(bandtest.choose([ { ...row([ 3 ], [], [], []), state: 'refused' }, row([ 3, 8 ], [ 1 ], [ 1 ], [ 1 ]) ]).bands), 2, 'only the pair works');
+	eq(bandtest.choose([]), null);
+});
+
+test('bandtest.score: an upload of 0 stays finite', () => {
+	let rows = [ row([ 3 ], [ 100 ], [ 0 ], [ 0 ]), row([ 8 ], [ 0 ], [ 10 ], [ 50 ]) ];
+	bandtest.score(rows);
+	for (let r in rows)
+		eq(r.score > 0 && r.score <= 1, true);
+});
+
+test('bandtest.run: a dead band is skipped, the best two are compared', () => {
+	let t = band_run(BEFORE, { '3': [ 1.0 ], '8': [ 0.8 ], '3+8': [ 0.9 ] }), nr = join(' ', NR);
+	eq(states(t.r), [ '3 ok', '8 ok', '40 no connection', '3+8 ok' ]);
+	eq(t.log, map([ 3, 8, 40, '3 eutran-8', 8, 3, 3 ], (b) => `eutran-${b} ${nr}`));
+	eq(slice(t.texts, 0, 5), [ 'Testing band 3 (1 of 3)', 'Testing band 8 (2 of 3)', 'Testing band 40 (3 of 3)', 'Comparing the best bands (1 of 3)', 'Comparing the best bands (2 of 3)' ]);
+	eq([ t.r.chosen, t.r.bands, t.r.bytes, t.r.error ], [ [ 'eutran-3' ], [ 'eutran-3', ...NR ], 5, null ]);
+	eq(length(t.r.rows[0].ups), 6);
+});
+
+test('bandtest.run: a clear winner is not measured again', () => {
+	let t = band_run(BEFORE, { '3': [ 1.0 ], '8': [ 0.5 ], '3+8': [ 0.9 ] });
+	eq(length(t.log), 5);
+	eq(t.texts[3], 'Comparing the best bands (1 of 1)');
+	eq(t.r.chosen, [ 'eutran-3' ]);
+});
+
+test('bandtest.run: a winner that fails later drops out', () => {
+	let t = band_run(BEFORE, { '3': [ 1.0, null ], '8': [ 0.8 ] });
+	eq(t.r.chosen, [ 'eutran-8' ]);
+	eq(states(t.r)[0], '3 no connection');
+	eq(t.r.rows[0].score, null);
+});
+
+test('bandtest.run: one band, and a failed measurement', () => {
+	let t = band_run(BEFORE, { '8': [ 0.8 ], '3': [ 1.0 ] }, { broken: '3' });
+	eq(states(t.r), [ '3 test failed', '8 ok', '40 no connection' ]);
+	eq([ t.r.chosen, length(t.log) ], [ [ 'eutran-8' ], 4 ]);
+});
+
+test('bandtest.run: the previous bands return without a winner', () => {
+	let t = band_run(BEFORE, {});
+	eq([ t.r.error, t.r.restored, t.log[-1] ], [ 'no band passed the test; previous bands restored', true, join(' ', BEFORE) ]);
+
+	t = band_run(BEFORE, {}, { refuse: () => true });
+	eq([ t.r.error, t.r.restored ], [ 'no band passed the test; restoring the previous bands failed: refused', false ]);
+	eq(states(t.r)[0], '3 refused');
+
+	// 1-3 the bands, 4 the winner, 5 the previous ones
+	t = band_run(BEFORE, { '3': [ 1.0 ] }, { lost: (n) => n == 4 });
+	eq([ t.r.error, t.r.restored, t.r.chosen, t.log[-1] ], [ 'the best band did not reconnect; previous bands restored', true, null, join(' ', BEFORE) ]);
+
+	t = band_run(BEFORE, { '3': [ 1.0 ] }, { lost: () => true });
+	eq([ t.r.error, t.r.restored ], [ 'the best band did not reconnect; previous bands restored, but the connection has not come back', true ]);
+});
+
+test('bandtest.run: 3G only returns at the end', () => {
+	let t = band_run([ 'utran-1', ...BEFORE ], { '3': [ 1.0 ], '8': [ 0.5 ] });
+	eq(length(filter(slice(t.log, 0, -1), (l) => match(l, /(^| )utran-/))), 0);
+	eq(t.log[-1], 'eutran-3 utran-1 ' + join(' ', NR));
+});
+
+test('bandtest.run: "any" means all bands of the modem', () => {
+	let t = band_run([ 'any' ], {});
+	eq(states(t.r), [ '1 no connection', '3 no connection' ]);
+	eq(t.log[-1], 'any');
+});
+
+test('bandtest.same', () => {
+	eq(bandtest.same([ 'a', 'b' ], [ 'b', 'a' ]), true);
+	eq(bandtest.same([ 'a' ], [ 'b', 'a' ]), false);
+	eq(bandtest.same([], []), false);
+	eq(bandtest.same(null, [ 'a' ]), false);
 });
 
 // esim --------------------------------------------------------------------

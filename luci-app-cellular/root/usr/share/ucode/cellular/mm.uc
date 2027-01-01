@@ -14,6 +14,9 @@ import { run } from 'cellular.run';
 
 const PIDFILE = '/var/run/modemmanager/modemmanager.pid';
 const RUNDIR = '/var/run/cellular';
+// seconds: how long a list of modems is used, how often an unfinished SMS that no longer
+// changes is read, and how often the temperature is read
+const LIST_AGE = 30, SMS_AGE = 300, TEMP_AGE = 30;
 
 function mmcli(...args) {
 	return run([ 'mmcli', ...args ]);
@@ -102,7 +105,6 @@ function read_caps(m) {
 		sms: ok('--messaging-status'),
 		voice: ok('--voice-status'),
 		ussd: ok('--3gpp-ussd-status'),
-		location: ok('--location-status'),
 		audio: has_audio(m.physdev)
 	};
 }
@@ -112,19 +114,32 @@ function locked(m) {
 }
 
 function read_sms(m, cache) {
-	let known = cache.sms ?? {}, now = {}, l = [];
+	let known = cache.sms ?? {}, next = {}, l = [], now = time();
 	for (let p in parse.paths(query('-m', m.path, '--messaging-list-sms'), 'modem.messaging.sms')) {
-		let s = known[p];
-		// a message still arriving or being sent will change
-		if (!s || !(s.state in [ 'received', 'sent', 'stored' ]))
-			s = parse.sms(query('-s', p));
-		if (!s)
-			continue;
-		now[p] = s;
-		push(l, s);
+		let e = known[p] ?? { first: now };
+		// a message still arriving or being sent will change, unless a part got lost
+		if (!(e.sms?.state in [ 'received', 'sent', 'stored' ]) && (now - e.first < SMS_AGE || now - e.checked >= SMS_AGE)) {
+			e.sms = parse.sms(query('-s', p));
+			e.checked = now;
+		}
+		next[p] = e;
+		if (e.sms)
+			push(l, e.sms);
 	}
-	cache.sms = now;
+	cache.sms = next;
 	return l;
+}
+
+// Only the Calls page shows calls, and it polls live
+function read_calls(m, cache, live) {
+	if (live || length(filter(cache.calls ?? [], (c) => c.state != 'terminated')))
+		cache.calls = filter(map(parse.paths(query('-m', m.path, '--voice-list-calls'), 'modem.voice.call'),
+			(p) => parse.call(query('-o', p))), (c) => !!c);
+	return cache.calls ?? [];
+}
+
+function read_cells(path) {
+	return filter(map(query('-m', path, '--get-cell-info')?.modem?.generic?.['cell-info'] ?? [], parse.cell), (c) => !!c);
 }
 
 function read_modem(path, cache, cfg, live, mm_pid) {
@@ -145,8 +160,7 @@ function read_modem(path, cache, cfg, live, mm_pid) {
 		if (m.caps.sms)
 			m.sms = read_sms(m, cache);
 		if (m.caps.voice && cfg.calls)
-			m.calls = filter(map(parse.paths(query('-m', path, '--voice-list-calls'), 'modem.voice.call'),
-				(p) => parse.call(query('-o', p))), (c) => !!c);
+			m.calls = read_calls(m, cache, live);
 	}
 
 	// ModemManager shows an eSIM slot as empty until the slot is in use
@@ -169,11 +183,16 @@ function read_modem(path, cache, cfg, live, mm_pid) {
 		m.sim = cache.sim;
 	}
 
+	let bearers = {};
 	for (let b in m.bearers) {
-		let info = parse.bearer(query('-b', b));
+		let info = cache.bearers?.[b];
+		if (live || !info?.connected)
+			info = parse.bearer(query('-b', b));
+		bearers[b] = info;
 		if (info?.connected || !m.bearer)
 			m.bearer = info;
 	}
+	cache.bearers = bearers;
 	delete m.bearers;
 
 	m.network = network_info(m.device);
@@ -188,15 +207,17 @@ function read_modem(path, cache, cfg, live, mm_pid) {
 	m.caps.at = !!m.at_port;
 
 	if (live && !locked(m)) {
-		cache.cells = filter(map(query('-m', path, '--get-cell-info')?.modem?.generic?.['cell-info'] ?? [], parse.cell), (c) => !!c);
-		if (m.caps.location)
-			cache.location = query('-m', path, '--location-get')?.modem?.location;
+		cache.cells = read_cells(path);
 		let debug = null;
 		if (m.at_port && !cfg.at_busy) {
-			let t = parse.temps(at.command(m.at_port, 'AT^TEMP?', 5).out);
-			cache.temperature = length(t) ? { max: max(...map(t, (x) => x.value)), list: t } : null;
+			if (time() - (cache.temperature_time ?? 0) >= TEMP_AGE) {
+				let t = parse.temps(at.command(m.at_port, 'AT^TEMP?', 5).out);
+				cache.temperature = length(t) ? { max: max(...map(t, (x) => x.value)), list: t } : null;
+				cache.temperature_time = time();
+			}
 
 			debug = at.command(m.at_port, 'AT^DEBUG?', 5).out;
+			cache.widths = parse.widths(debug);
 			let a = parse.antennas(debug);
 			if (a)
 				cache.antenna_log = [ ...slice(cache.antenna_log ?? [], -5), { time: time(), ...a } ];
@@ -213,7 +234,7 @@ function read_modem(path, cache, cfg, live, mm_pid) {
 		}
 	}
 	m.cells = cache.cells ?? [];
-	m.location = cache.location;
+	m.widths = cache.widths;
 	m.temperature = cache.temperature;
 	cache.antenna_log = filter(cache.antenna_log ?? [], (e) => time() - e.time <= 40);
 	let antennas = parse.antenna_summary(cache.antenna_log);
@@ -224,23 +245,36 @@ function read_modem(path, cache, cfg, live, mm_pid) {
 }
 
 // caches: per-modem data kept between polls, keyed by MM process and object path,
-// because MM reuses the same paths after a restart.
+// because MM reuses the same paths after a restart. The key "list" holds the paths.
 export function snapshot(caches, cfg, live) {
-	let doc = query('-L');
-	if (!doc)
-		return { modems: [], error: 'ModemManager not running', caches: {} };
+	let pid = trim(readfile(PIDFILE) ?? ''), list = caches?.list;
+	if (list?.pid != pid || !length(list.paths) || time() - list.time >= LIST_AGE)
+		list = null;
 
-	let pid = trim(readfile(PIDFILE) ?? ''), modems = [], next = {};
-	for (let path in parse.paths(doc, 'modem-list')) {
-		let key = `${pid}:${path}`, c = caches?.[key] ?? {};
-		let m = read_modem(path, c, cfg, live, pid);
-		if (m) {
-			m.key = key;
-			push(modems, m);
-			next[key] = c;
+	for (;;) {
+		let fresh = !list;
+		if (fresh) {
+			let doc = query('-L');
+			if (!doc)
+				return { modems: [], error: 'ModemManager not running', caches: {} };
+			list = { pid, paths: parse.paths(doc, 'modem-list'), time: time() };
 		}
+
+		let modems = [], next = { list };
+		for (let path in list.paths) {
+			let key = `${pid}:${path}`, c = caches?.[key] ?? {};
+			let m = read_modem(path, c, cfg, live, pid);
+			if (m) {
+				m.key = key;
+				push(modems, m);
+				next[key] = c;
+			}
+		}
+		if (fresh || length(modems) == length(list.paths))
+			return { modems, caches: next };
+		// a modem has gone, e.g. after a reset: look for it under a new path
+		list = null;
 	}
-	return { modems, caches: next };
 };
 
 // The object path changes after a reset, the device identifier does not. It does change
@@ -271,13 +305,40 @@ function ifup(name) {
 	return failed(run([ 'ifup', name ]));
 }
 
-export function wait_connected(id, name, seconds) {
-	let end = time() + seconds, retry = time() + 20, good = 0;
+// Sets the bands without a way back. Returns an error or null.
+export function put_bands(m, bands) {
+	let cur = find(m.id);
+	if (!cur)
+		return 'modem not found';
+	return failed(mmcli('-m', cur.path, '--set-current-bands=' + join('|', bands))) ?? ifup(m.network.name);
+};
+
+// The connection right now: device and address can change with every reconnect
+export function link(m) {
+	let cur = find(m.id);
+	return cur ? {
+		network: network_info(m.device),
+		signal: parse.signal(query('-m', cur.path, '--signal-get')),
+		cell: filter(read_cells(cur.path), (c) => c.serving)[0]
+	} : null;
+};
+
+// search: give up after this many seconds when the modem has not found a network by then
+export function wait_connected(id, name, seconds, search) {
+	let start = time(), end = start + seconds, retry = start + 20, good = 0;
 
 	while (time() < end) {
 		sleep(1000);
-		let st = iface_status(name);
-		if (st?.up === true && is_connected(find(id)?.registration, st)) {
+		let st = iface_status(name), up = st?.up === true;
+		let reg = up || search ? find(id)?.registration : null;
+		if (search) {
+			// at first it can be left over from before the change
+			if (reg in [ 'home', 'roaming' ] && time() - start > 3)
+				search = null;
+			else if (time() - start >= search)
+				return false;
+		}
+		if (up && is_connected(reg, st)) {
 			// once could be a leftover from before the change took effect
 			if (++good >= 3)
 				return true;
@@ -347,17 +408,10 @@ export function set_apn(m, a, seconds) {
 };
 
 export function set_bands(m, bands, seconds) {
-	let name = m.network.name;
-	let set = function(l) {
-		let cur = find(m.id);
-		if (!cur)
-			return 'modem not found';
-		return failed(mmcli('-m', cur.path, '--set-current-bands=' + join('|', l))) ?? ifup(name);
-	};
 	return guarded({
-		apply: () => set(bands),
-		restore: () => set(m.current_bands),
-		wait: (s) => wait_connected(m.id, name, s)
+		apply: () => put_bands(m, bands),
+		restore: () => put_bands(m, m.current_bands),
+		wait: (s) => wait_connected(m.id, m.network.name, s)
 	}, seconds);
 };
 

@@ -1,6 +1,5 @@
 'use strict';
 'require view';
-'require poll';
 'require ui';
 'require cellular.common as cellular';
 
@@ -23,10 +22,14 @@ return view.extend({
 	handleReset: null,
 
 	load: function() {
-		return cellular.status(false).then(function(st) {
-			var m = cellular.pick(st);
-			return m ? L.resolveDefault(cellular.api.sms_list(m.id), {}).then(function(r) { return [ st, m, r.messages || [] ]; }) : [ st, null, [] ];
-		});
+		var self = this;
+		return cellular.status(false).then(function(st) { return self.fetch(st); });
+	},
+
+	fetch: function(st) {
+		var m = cellular.pick(st);
+		this.fetched = cellular.stamp(st);
+		return m ? L.resolveDefault(cellular.api.sms_list(m.id), {}).then(function(r) { return [ st, m, r.messages || [] ]; }) : [ st, null, [] ];
 	},
 
 	threads: function(messages) {
@@ -45,7 +48,7 @@ return view.extend({
 	remove: function(m, ids, text) {
 		var self = this;
 		cellular.confirm(_('Delete messages'), text, _('Delete'), function() {
-			cellular.run(cellular.api.sms_delete(m.id, ids), _('Deleting messages')).catch(function() {}).then(function() { return self.refresh(); });
+			cellular.run(cellular.api.sms_delete(m.id, ids), _('Deleting messages')).catch(function() {}).then(function() { return self.refresh(true); });
 		});
 	},
 
@@ -122,7 +125,7 @@ return view.extend({
 					self.text.value = '';
 					cellular.content(count, '0');
 					self.open = number;
-				}).catch(function() {}).then(function() { return self.refresh(); });
+				}).catch(function() {}).then(function() { return self.refresh(true); });
 			}))
 		]);
 	},
@@ -165,9 +168,14 @@ return view.extend({
 		this.ussd.style.display = m && m.caps.ussd ? '' : 'none';
 	},
 
-	refresh: function() {
+	// force: also when the service has not read the modem since the last time
+	refresh: function(force) {
 		var self = this;
-		return this.load().then(function(d) {
+		return cellular.status(false).then(function(st) {
+			return force || cellular.stamp(st) != self.fetched ? self.fetch(st) : null;
+		}).then(function(d) {
+			if (!d)
+				return;
 			var key = JSON.stringify([ d[2], d[1] && d[1].id, d[1] && d[1].caps, d[0].error ]);
 			self.st = d[0];
 			self.messages = d[2];
@@ -187,10 +195,10 @@ return view.extend({
 		this.compose = E('div', {}, this.renderComposer());
 		this.ussd = E('div', {}, this.renderUssd());
 		this.draw();
-		poll.add(function() { return self.refresh(); }, 5);
+		cellular.poll(function() { return self.refresh(); }, 5);
 		return E([], [
 			E('h2', {}, _('SMS')),
-			cellular.modemSelect(this.st, function() { self.open = null; self.key = null; self.refresh(); }),
+			cellular.modemSelect(this.st, function() { self.open = null; self.key = null; self.refresh(true); }),
 			cellular.section(_('Messages'), this.list),
 			this.compose,
 			this.ussd
